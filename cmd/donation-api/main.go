@@ -41,7 +41,7 @@ func run(log *slog.Logger) error {
 
 	store, err := donation.NewPostgres(ctx, dsn)
 	if err != nil {
-		return err
+		return fmt.Errorf("postgres: %w", err)
 	}
 	defer store.Close()
 
@@ -64,7 +64,7 @@ func run(log *slog.Logger) error {
 	select {
 	case err := <-errCh:
 		if !errors.Is(err, http.ErrServerClosed) {
-			return err
+			return fmt.Errorf("listen: %w", err)
 		}
 		return nil
 	case <-ctx.Done():
