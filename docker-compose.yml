@@ -82,6 +82,9 @@ services:
       MOCK_TIMEOUT_RATE: ${MOCK_TIMEOUT_RATE:-0}
       MOCK_HANG_FOR: ${MOCK_HANG_FOR:-30s}
       MOCK_DATA_FILE: /data/charges.jsonl
+      MOCK_WEBHOOK_URL: http://api:8080/webhooks/provider
+      MOCK_WEBHOOK_DUP_RATE: ${MOCK_WEBHOOK_DUP_RATE:-0}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret}
     volumes:
       - providerdata:/data   # charges survive a restart, like at a real provider
     ports:

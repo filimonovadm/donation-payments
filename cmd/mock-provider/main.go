@@ -52,7 +52,10 @@ func run(log *slog.Logger) error {
 	}
 	errCh := make(chan error, 1)
 	go func() {
-		log.Info("listening", "addr", addr, "config", fmt.Sprintf("%+v", cfg))
+		// Without the secret: it must not end up in the logs.
+		shown := cfg
+		shown.WebhookSecret = nil
+		log.Info("listening", "addr", addr, "config", fmt.Sprintf("%+v", shown))
 		errCh <- hs.ListenAndServe()
 	}()
 
@@ -88,6 +91,14 @@ func loadConfig() (mockprovider.Config, error) {
 	}
 	if cfg.TimeoutRate, err = rate("MOCK_TIMEOUT_RATE"); err != nil {
 		return cfg, err
+	}
+	if cfg.WebhookDupRate, err = rate("MOCK_WEBHOOK_DUP_RATE"); err != nil {
+		return cfg, err
+	}
+	cfg.WebhookURL = os.Getenv("MOCK_WEBHOOK_URL")
+	cfg.WebhookSecret = []byte(os.Getenv("WEBHOOK_SECRET"))
+	if cfg.WebhookURL != "" && len(cfg.WebhookSecret) == 0 {
+		return cfg, errors.New("MOCK_WEBHOOK_URL is set, WEBHOOK_SECRET is required")
 	}
 	return cfg, nil
 }
