@@ -14,6 +14,7 @@ import (
 
 	"github.com/filimonovadm/donation-payments/internal/donation"
 	"github.com/filimonovadm/donation-payments/internal/payment"
+	"github.com/filimonovadm/donation-payments/internal/provider"
 	"github.com/filimonovadm/donation-payments/internal/queue"
 )
 
@@ -33,6 +34,15 @@ func run(log *slog.Logger) error {
 	natsURL := os.Getenv("NATS_URL")
 	if natsURL == "" {
 		return errors.New("NATS_URL is required")
+	}
+	providerURL := os.Getenv("PROVIDER_URL")
+	if providerURL == "" {
+		return errors.New("PROVIDER_URL is required")
+	}
+	// Longer than this, and a charge is marked unknown.
+	chargeTimeout, err := time.ParseDuration(getenv("CHARGE_TIMEOUT", "10s"))
+	if err != nil {
+		return fmt.Errorf("CHARGE_TIMEOUT: %w", err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -55,22 +65,18 @@ func run(log *slog.Logger) error {
 	// Tasks it did not get to are handed back to JetStream.
 	p := &payment.Processor{
 		Store:         store,
-		Provider:      stubProvider{log: log},
+		Provider:      provider.New(providerURL),
 		Log:           log,
-		ChargeTimeout: 10 * time.Second,
+		ChargeTimeout: chargeTimeout,
 	}
 	c.Run(ctx, p.Handle)
 	log.Info("worker stopped")
 	return nil
 }
 
-// stubProvider stands in for the payment provider until the mock provider
-// service exists. It only logs the charge and always succeeds.
-type stubProvider struct {
-	log *slog.Logger
-}
-
-func (p stubProvider) Charge(_ context.Context, key string, d donation.Donation) error {
-	p.log.Info("charged (stub)", "donation_id", d.ID, "idempotency_key", key, "amount_minor", d.AmountMinor)
-	return nil
+func getenv(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
 }

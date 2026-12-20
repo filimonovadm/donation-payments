@@ -55,11 +55,15 @@ services:
     environment:
       DATABASE_URL: postgres://donation:donation-dev@postgres:5432/donation?sslmode=disable
       NATS_URL: nats://nats:4222
+      PROVIDER_URL: http://provider:8090
+      CHARGE_TIMEOUT: ${CHARGE_TIMEOUT:-10s}
     depends_on:
       postgres:
         condition: service_healthy
       nats:
         condition: service_healthy
+      provider:
+        condition: service_started
 
   provider:
     build: .
