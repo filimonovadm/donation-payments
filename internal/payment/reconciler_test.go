@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/filimonovadm/donation-payments/internal/donation"
+	"github.com/filimonovadm/donation-payments/internal/metrics"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 // reconStore records what the reconciler decided for each donation.
@@ -82,8 +84,17 @@ func TestReconciler_Decisions(t *testing.T) {
 				[]donation.Stuck{{ID: "d1", IdempotencyKey: "k1", Status: tc.was}},
 				map[string]error{"k1": tc.provider},
 			)
+			byReconciler := metrics.StatusChanges.WithLabelValues(string(tc.wantStatus), "reconciler")
+			requeues := testutil.ToFloat64(metrics.ReconcileRequeues)
+			before := testutil.ToFloat64(byReconciler)
 			if err := r.RunOnce(context.Background()); err != nil {
 				t.Fatal(err)
+			}
+			if tc.wantStatus != "" && testutil.ToFloat64(byReconciler)-before != 1 {
+				t.Errorf("status change by reconciler not counted")
+			}
+			if tc.wantRequeue && testutil.ToFloat64(metrics.ReconcileRequeues)-requeues != 1 {
+				t.Errorf("requeue not counted")
 			}
 			if len(lk.asked) != 1 || lk.asked[0] != "k1" {
 				t.Fatalf("provider asked about %v, want [k1]", lk.asked)

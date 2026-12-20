@@ -1,6 +1,9 @@
 package payment
 
 import (
+	"github.com/filimonovadm/donation-payments/internal/metrics"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"context"
 	"errors"
 	"io"
@@ -182,6 +185,9 @@ func TestBreaker_OpenReportsTheOpenTimeOnly(t *testing.T) {
 	if !b.Open() {
 		t.Fatal("breaker not open after the threshold")
 	}
+	if g := testutil.ToFloat64(metrics.BreakerState); g != 1 {
+		t.Fatalf("circuit_breaker_state %v while open, want 1", g)
+	}
 	// After the open time the worker must take a task again: it is the trial call.
 	clock.advance(time.Minute)
 	if b.Open() {
@@ -192,5 +198,8 @@ func TestBreaker_OpenReportsTheOpenTimeOnly(t *testing.T) {
 	}
 	if b.Open() {
 		t.Fatal("open after a successful trial")
+	}
+	if g := testutil.ToFloat64(metrics.BreakerState); g != 0 {
+		t.Fatalf("circuit_breaker_state %v after closing, want 0", g)
 	}
 }

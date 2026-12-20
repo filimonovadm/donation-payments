@@ -61,33 +61,33 @@ func (m *Memory) Get(_ context.Context, id string) (Donation, error) {
 	return d, nil
 }
 
-func (m *Memory) ApplyEvent(_ context.Context, ev ProviderEvent) (bool, error) {
+func (m *Memory) ApplyEvent(_ context.Context, ev ProviderEvent) (bool, bool, error) {
 	from, ok := allowedFrom[ev.Status]
 	if !ok || ev.Status == StatusUnknown {
-		return false, fmt.Errorf("apply event: %q is not a final status", ev.Status)
+		return false, false, fmt.Errorf("apply event: %q is not a final status", ev.Status)
 	}
 	if m.ApplyErr != nil {
-		return false, m.ApplyErr
+		return false, false, m.ApplyErr
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.events[ev.ID] {
-		return true, nil
+		return true, false, nil
 	}
 	m.events[ev.ID] = true
 	e, ok := m.byKey[ev.IdempotencyKey]
 	if !ok {
-		return false, nil
+		return false, false, nil
 	}
 	d := m.byID[e.id]
 	for _, f := range from {
 		if string(d.Status) == f {
 			d.Status = ev.Status
 			m.byID[e.id] = d
-			break
+			return false, true, nil
 		}
 	}
-	return false, nil
+	return false, false, nil
 }
 
 func (m *Memory) Ping(context.Context) error {

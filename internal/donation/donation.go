@@ -65,6 +65,7 @@ type Store interface {
 	Ping(ctx context.Context) error
 	// ApplyEvent stores a provider event and moves the donation to its
 	// status, if the status allows it. duplicate is true if an event with
-	// this ID was stored before; then nothing changes.
-	ApplyEvent(ctx context.Context, ev ProviderEvent) (duplicate bool, err error)
+	// this ID was stored before; then nothing changes. changed is true if
+	// the donation's status moved.
+	ApplyEvent(ctx context.Context, ev ProviderEvent) (duplicate, changed bool, err error)
 }

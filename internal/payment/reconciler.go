@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/filimonovadm/donation-payments/internal/donation"
+	"github.com/filimonovadm/donation-payments/internal/metrics"
 )
 
 // ReconcileStore is the part of the donation store the reconciler needs.
@@ -84,6 +85,7 @@ func (r *Reconciler) reconcile(ctx context.Context, it donation.Stuck) error {
 		}
 		if requeued {
 			log.Info("reconciled: no charge at the provider, task requeued")
+			metrics.ReconcileRequeues.Inc()
 		}
 		return nil
 	default:
@@ -98,6 +100,7 @@ func (r *Reconciler) set(ctx context.Context, log *slog.Logger, id string, to do
 	}
 	if changed {
 		log.Info("reconciled", "status", to)
+		metrics.StatusChanges.WithLabelValues(string(to), "reconciler").Inc()
 	}
 	return nil
 }

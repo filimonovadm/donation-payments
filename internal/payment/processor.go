@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/filimonovadm/donation-payments/internal/donation"
+	"github.com/filimonovadm/donation-payments/internal/metrics"
 	"github.com/filimonovadm/donation-payments/internal/queue"
 )
 
@@ -72,11 +73,15 @@ func (p *Processor) Handle(ctx context.Context, t queue.Task) error {
 	if err != nil {
 		return err // the consumer logs it, with the attempt number
 	}
-	if _, err := p.Store.SetStatus(ctx, d.ID, to); err != nil {
+	changed, err := p.Store.SetStatus(ctx, d.ID, to)
+	if err != nil {
 		// The provider has answered but the status is not saved. Retry: the
 		// donation is still pending, so the provider is asked again with the
 		// same key and returns the same result without charging twice.
 		return fmt.Errorf("set status %s: %w", to, err)
+	}
+	if changed {
+		metrics.StatusChanges.WithLabelValues(string(to), "worker").Inc()
 	}
 	log.Info("donation processed", "status", to)
 	return nil
@@ -87,18 +92,29 @@ func (p *Processor) Handle(ctx context.Context, t queue.Task) error {
 func (p *Processor) charge(ctx context.Context, key string, d donation.Donation) (donation.Status, error) {
 	callCtx, cancel := context.WithTimeout(ctx, p.ChargeTimeout)
 	defer cancel()
+	start := time.Now()
 	err := p.Provider.Charge(callCtx, key, d)
+	if !errors.Is(err, ErrBreakerOpen) { // not sent: no latency to measure
+		metrics.ProviderDuration.Observe(time.Since(start).Seconds())
+	}
 
 	// Our own timeout ran out, but the worker is not shutting down.
 	ourTimeout := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
 	switch {
 	case err == nil:
+		metrics.ProviderCalls.WithLabelValues("succeeded").Inc()
 		return donation.StatusSucceeded, nil
 	case errors.Is(err, ErrDeclined):
+		metrics.ProviderCalls.WithLabelValues("declined").Inc()
 		return donation.StatusFailed, nil
 	case errors.Is(err, ErrTimeout), ourTimeout:
+		metrics.ProviderCalls.WithLabelValues("timeout").Inc()
 		return donation.StatusUnknown, nil
+	case errors.Is(err, ErrBreakerOpen):
+		metrics.ProviderCalls.WithLabelValues("breaker_open").Inc()
+		return "", fmt.Errorf("charge: %w", err)
 	default:
+		metrics.ProviderCalls.WithLabelValues("error").Inc()
 		return "", fmt.Errorf("charge: %w", err)
 	}
 }

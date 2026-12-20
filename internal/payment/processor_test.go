@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/filimonovadm/donation-payments/internal/donation"
+	"github.com/filimonovadm/donation-payments/internal/metrics"
 	"github.com/filimonovadm/donation-payments/internal/queue"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 type fakeStore struct {
@@ -97,6 +99,8 @@ func TestHandle(t *testing.T) {
 				ChargeTimeout: 50 * time.Millisecond,
 			}
 			task := queue.Task{DonationID: id, IdempotencyKey: "key-1"}
+			byWorker := metrics.StatusChanges.WithLabelValues(string(tc.wantStatus), "worker")
+			before := testutil.ToFloat64(byWorker)
 
 			err := p.Handle(context.Background(), task)
 
@@ -111,6 +115,14 @@ func TestHandle(t *testing.T) {
 			}
 			if got := store.donations[id].Status; got != tc.wantStatus {
 				t.Fatalf("status = %s, want %s", got, tc.wantStatus)
+			}
+			// The SLI counts a status change once, by what made it.
+			wantDelta := 0.0
+			if tc.wantStatus != tc.status {
+				wantDelta = 1
+			}
+			if d := testutil.ToFloat64(byWorker) - before; d != wantDelta {
+				t.Fatalf("status changes by worker +%v, want +%v", d, wantDelta)
 			}
 		})
 	}

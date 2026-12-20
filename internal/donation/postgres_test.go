@@ -616,22 +616,22 @@ func TestPostgres_ApplyEventOnceAndNeverOverFinal(t *testing.T) {
 	d, key := newPendingWithKey(t, s)
 	evID := "ev-" + key
 
-	if dup, err := s.ApplyEvent(ctx, event(evID, key, StatusSucceeded)); err != nil || dup {
-		t.Fatalf("first event: dup=%v err=%v", dup, err)
+	if dup, changed, err := s.ApplyEvent(ctx, event(evID, key, StatusSucceeded)); err != nil || dup || !changed {
+		t.Fatalf("first event: dup=%v changed=%v err=%v", dup, changed, err)
 	}
 	if got := statusOf(t, s, d.ID); got != StatusSucceeded {
 		t.Fatalf("status %q after event, want succeeded", got)
 	}
 	// The provider sends it again.
-	if dup, err := s.ApplyEvent(ctx, event(evID, key, StatusSucceeded)); err != nil || !dup {
+	if dup, _, err := s.ApplyEvent(ctx, event(evID, key, StatusSucceeded)); err != nil || !dup {
 		t.Fatalf("repeated event: dup=%v err=%v, want dup", dup, err)
 	}
 	if n := countRows(t, s, "provider_events", key); n != 1 {
 		t.Fatalf("want 1 stored event, got %d", n)
 	}
 	// Another event for the same charge must not overwrite a final status.
-	if _, err := s.ApplyEvent(ctx, event(evID+"-late", key, StatusFailed)); err != nil {
-		t.Fatal(err)
+	if _, changed, err := s.ApplyEvent(ctx, event(evID+"-late", key, StatusFailed)); err != nil || changed {
+		t.Fatalf("late event: changed=%v err=%v, want no change", changed, err)
 	}
 	if got := statusOf(t, s, d.ID); got != StatusSucceeded {
 		t.Fatalf("final status overwritten: %q", got)
@@ -656,7 +656,7 @@ func TestPostgres_ApplyEventIsAtomic(t *testing.T) {
 	}
 	t.Cleanup(unblock)
 
-	if _, err := s.ApplyEvent(ctx, event(evID, key, StatusSucceeded)); err == nil {
+	if _, _, err := s.ApplyEvent(ctx, event(evID, key, StatusSucceeded)); err == nil {
 		t.Fatal("want an error while the status change is blocked")
 	}
 	if n := countRows(t, s, "provider_events", key); n != 0 {
@@ -664,7 +664,7 @@ func TestPostgres_ApplyEventIsAtomic(t *testing.T) {
 	}
 
 	unblock()
-	if dup, err := s.ApplyEvent(ctx, event(evID, key, StatusSucceeded)); err != nil || dup {
+	if dup, _, err := s.ApplyEvent(ctx, event(evID, key, StatusSucceeded)); err != nil || dup {
 		t.Fatalf("retried event: dup=%v err=%v, want applied", dup, err)
 	}
 	if got := statusOf(t, s, d.ID); got != StatusSucceeded {
@@ -687,7 +687,7 @@ func TestPostgres_ApplyEventConcurrentCopiesStoredOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			dup, err := s.ApplyEvent(ctx, event(evID, key, StatusSucceeded))
+			dup, _, err := s.ApplyEvent(ctx, event(evID, key, StatusSucceeded))
 			if err != nil {
 				t.Error(err)
 				return

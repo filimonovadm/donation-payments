@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/filimonovadm/donation-payments/internal/donation"
+	"github.com/filimonovadm/donation-payments/internal/metrics"
 	"github.com/filimonovadm/donation-payments/internal/webhook"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 var webhookSecret = []byte("test-webhook-secret")
@@ -47,6 +49,8 @@ func TestWebhook_AppliedOnceAndRepeatIsNoop(t *testing.T) {
 	_, h, store := newTestServer(t)
 	id := newDonation(t, h, "k1")
 	ev := webhook.Event{ID: "ev1", Type: webhook.TypeChargeSucceeded, IdempotencyKey: "k1", ChargeID: "ch_1"}
+	byWebhook := metrics.StatusChanges.WithLabelValues("succeeded", "webhook")
+	before := testutil.ToFloat64(byWebhook)
 
 	if rec := sendWebhook(h, webhookSecret, time.Now(), ev); rec.Code != http.StatusOK {
 		t.Fatalf("status %d, want 200", rec.Code)
@@ -57,6 +61,9 @@ func TestWebhook_AppliedOnceAndRepeatIsNoop(t *testing.T) {
 	// The provider retries: same event, same answer, no change.
 	if rec := sendWebhook(h, webhookSecret, time.Now(), ev); rec.Code != http.StatusOK {
 		t.Fatalf("repeat: status %d, want 200 (else the provider retries forever)", rec.Code)
+	}
+	if d := testutil.ToFloat64(byWebhook) - before; d != 1 {
+		t.Fatalf("status changes by webhook +%v, want +1 (the repeat changed nothing)", d)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/filimonovadm/donation-payments/internal/donation"
+	"github.com/filimonovadm/donation-payments/internal/metrics"
 )
 
 // ErrBreakerOpen: the call was not sent, because the provider has been
@@ -73,6 +74,20 @@ func (b *Breaker) Open() bool {
 	return b.state == stateOpen && b.now().Sub(b.openedAt) < b.openFor
 }
 
+// setState changes the state and shows it in the circuit_breaker_state
+// gauge (0 closed, 1 open, 2 half-open). Called with b.mu held.
+func (b *Breaker) setState(s breakerState) {
+	b.state = s
+	switch s {
+	case stateOpen:
+		metrics.BreakerState.Set(1)
+	case stateHalfOpen:
+		metrics.BreakerState.Set(2)
+	default:
+		metrics.BreakerState.Set(0)
+	}
+}
+
 func (b *Breaker) allow() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -81,7 +96,7 @@ func (b *Breaker) allow() bool {
 		if b.now().Sub(b.openedAt) < b.openFor {
 			return false
 		}
-		b.state = stateHalfOpen
+		b.setState(stateHalfOpen)
 		b.log.Info("circuit breaker half-open, sending a trial call")
 		return true
 	case stateHalfOpen:
@@ -101,14 +116,14 @@ func (b *Breaker) record(err error) {
 		// trial call puts the breaker back to open, so the next call is a
 		// new trial.
 		if b.state == stateHalfOpen {
-			b.state = stateOpen
+			b.setState(stateOpen)
 		}
 	case err == nil, errors.Is(err, ErrDeclined):
 		// A decline is a normal answer from a working provider.
 		if b.state != stateClosed {
 			b.log.Info("circuit breaker closed")
 		}
-		b.state = stateClosed
+		b.setState(stateClosed)
 		b.failures = 0
 	default:
 		b.failures++
@@ -116,7 +131,7 @@ func (b *Breaker) record(err error) {
 			if b.state != stateOpen {
 				b.log.Warn("circuit breaker opened", "failures_in_a_row", b.failures, "open_for", b.openFor, "err", err)
 			}
-			b.state = stateOpen
+			b.setState(stateOpen)
 			b.openedAt = b.now()
 		}
 	}

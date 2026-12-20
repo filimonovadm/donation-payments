@@ -41,6 +41,49 @@ var (
 		Name: "donation_status_changes_total",
 		Help: "Donation status changes by new status and by what made them (worker, webhook, reconciler).",
 	}, []string{"status", "source"})
+
+	WebhookEvents = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "webhook_events_total",
+		Help: "Provider webhooks by result: applied, duplicate, rejected (bad signature), ignored (unknown type), error.",
+	}, []string{"result"})
+
+	// Worker
+
+	ProviderCalls = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "provider_calls_total",
+		Help: "Charge calls by result: succeeded, declined, timeout, error, breaker_open (not sent).",
+	}, []string{"result"})
+
+	ProviderDuration = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name:    "provider_call_duration_seconds",
+		Help:    "Latency of charge calls that were sent to the provider.",
+		Buckets: prometheus.DefBuckets,
+	})
+
+	BreakerState = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "circuit_breaker_state",
+		Help: "Circuit breaker in front of the provider: 0 closed, 1 open, 2 half-open.",
+	})
+
+	QueuePending = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "queue_pending_tasks",
+		Help: "Tasks in the stream not yet delivered to a worker: the queue's lag.",
+	})
+
+	TaskRetries = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "task_retries_total",
+		Help: "Tasks handed back to the queue to be tried again later.",
+	})
+
+	TaskGiveUps = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "task_give_ups_total",
+		Help: "Tasks dropped after too many attempts; reconciliation picks up their donations.",
+	})
+
+	ReconcileRequeues = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "reconcile_requeues_total",
+		Help: "Stuck pending donations whose task the reconciler sent again.",
+	})
 )
 
 // Handler serves the metrics for Prometheus to scrape.

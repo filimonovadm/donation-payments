@@ -190,6 +190,7 @@ func (s *Server) providerWebhook(w http.ResponseWriter, r *http.Request) {
 	// Check the signature before anything else reads the body.
 	if err := webhook.Verify(s.webhookSecret, r.Header.Get(webhook.Header), body, time.Now(), webhookTolerance); err != nil {
 		s.log.Warn("webhook rejected", "err", err)
+		metrics.WebhookEvents.WithLabelValues("rejected").Inc()
 		writeError(w, http.StatusUnauthorized, "invalid signature")
 		return
 	}
@@ -209,22 +210,29 @@ func (s *Server) providerWebhook(w http.ResponseWriter, r *http.Request) {
 	default:
 		// Providers add event types over time; one we do not know is not an error.
 		log.Info("webhook ignored: unknown type")
+		metrics.WebhookEvents.WithLabelValues("ignored").Inc()
 		w.WriteHeader(http.StatusOK)
 		return
 	}
 
-	dup, err := s.store.ApplyEvent(r.Context(), donation.ProviderEvent{
+	dup, changed, err := s.store.ApplyEvent(r.Context(), donation.ProviderEvent{
 		ID: ev.ID, IdempotencyKey: ev.IdempotencyKey, Status: status, Payload: body,
 	})
 	if err != nil {
 		log.Error("apply webhook", "err", err)
+		metrics.WebhookEvents.WithLabelValues("error").Inc()
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 	if dup {
 		log.Info("webhook duplicate ignored")
+		metrics.WebhookEvents.WithLabelValues("duplicate").Inc()
 	} else {
-		log.Info("webhook applied")
+		log.Info("webhook applied", "status_changed", changed)
+		metrics.WebhookEvents.WithLabelValues("applied").Inc()
+	}
+	if changed {
+		metrics.StatusChanges.WithLabelValues(string(status), "webhook").Inc()
 	}
 	w.WriteHeader(http.StatusOK)
 }

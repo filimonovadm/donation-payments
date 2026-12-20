@@ -265,10 +265,10 @@ WHERE donation_id = $1 AND published_at < now() - make_interval(secs => $2)`
 // when two copies arrive at once: the second INSERT waits for the first
 // transaction and then inserts nothing. The status change uses the same
 // rules as SetStatus, so a final status is never overwritten.
-func (p *Postgres) ApplyEvent(ctx context.Context, ev ProviderEvent) (bool, error) {
+func (p *Postgres) ApplyEvent(ctx context.Context, ev ProviderEvent) (duplicate, changed bool, err error) {
 	from, ok := allowedFrom[ev.Status]
 	if !ok || ev.Status == StatusUnknown {
-		return false, fmt.Errorf("apply event: %q is not a final status", ev.Status)
+		return false, false, fmt.Errorf("apply event: %q is not a final status", ev.Status)
 	}
 	const ins = `
 INSERT INTO provider_events (event_id, idempotency_key, status, payload)
@@ -280,24 +280,25 @@ WHERE idempotency_key = $1 AND status = ANY($3)`
 
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
-		return false, fmt.Errorf("begin: %w", err)
+		return false, false, fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback(ctx)
 
 	tag, err := tx.Exec(ctx, ins, ev.ID, ev.IdempotencyKey, string(ev.Status), string(ev.Payload))
 	if err != nil {
-		return false, fmt.Errorf("store event: %w", err)
+		return false, false, fmt.Errorf("store event: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return true, nil // seen before
+		return true, false, nil // seen before
 	}
-	if _, err := tx.Exec(ctx, upd, ev.IdempotencyKey, string(ev.Status), from); err != nil {
-		return false, fmt.Errorf("apply event: %w", err)
+	moved, err := tx.Exec(ctx, upd, ev.IdempotencyKey, string(ev.Status), from)
+	if err != nil {
+		return false, false, fmt.Errorf("apply event: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return false, fmt.Errorf("commit: %w", err)
+		return false, false, fmt.Errorf("commit: %w", err)
 	}
-	return false, nil
+	return false, moved.RowsAffected() == 1, nil
 }
 
 // OutboxBacklog counts tasks not yet published. The partial index on
