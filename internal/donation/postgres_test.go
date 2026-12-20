@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -359,9 +360,13 @@ func TestPostgres_OutboxConcurrentRelaysSkipLockedRows(t *testing.T) {
 	}
 }
 
+// pendingSeq makes every newPending call a new donation, also within one test.
+var pendingSeq atomic.Int64
+
 func newPending(t *testing.T, s *Postgres) Donation {
 	t.Helper()
-	d, _, err := s.Create(context.Background(), uniqueKey(t), "h1", Input{AmountMinor: 100, Currency: "EUR", CampaignID: "c1"})
+	key := fmt.Sprintf("%s-%d", uniqueKey(t), pendingSeq.Add(1))
+	d, _, err := s.Create(context.Background(), key, "h1", Input{AmountMinor: 100, Currency: "EUR", CampaignID: "c1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,5 +497,92 @@ func TestPostgres_SetStatusStampsChangeTime(t *testing.T) {
 	}
 	if got := changedAt(); !got.Equal(unknownAt) {
 		t.Fatalf("refused move changed status_changed_at: %v -> %v", unknownAt, got)
+	}
+}
+
+// age moves a donation's status change and its task's publish time back.
+// published is "" to leave the task unpublished.
+func age(t *testing.T, s *Postgres, id, statusChanged, published string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := s.pool.Exec(ctx, `UPDATE donations SET status_changed_at = now() - $2::interval WHERE id = $1`, id, statusChanged); err != nil {
+		t.Fatal(err)
+	}
+	q := `UPDATE outbox SET published_at = NULL WHERE donation_id = $1`
+	args := []any{id}
+	if published != "" {
+		q = `UPDATE outbox SET published_at = now() - $2::interval WHERE donation_id = $1`
+		args = append(args, published)
+	}
+	if _, err := s.pool.Exec(ctx, q, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPostgres_ListStuck(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	donationWith := func(status Status, statusChanged, published string) string {
+		d := newPending(t, s)
+		if status != StatusPending {
+			if _, err := s.SetStatus(ctx, d.ID, status); err != nil {
+				t.Fatal(err)
+			}
+		}
+		age(t, s, d.ID, statusChanged, published)
+		return d.ID
+	}
+	want := map[string]bool{
+		donationWith(StatusUnknown, "10 minutes", "10 minutes"): true,  // unknown past the grace period
+		donationWith(StatusUnknown, "1 minute", "1 minute"):     false, // unknown, provider may still be working
+		donationWith(StatusPending, "2 hours", "2 hours"):       true,  // task sent long ago, still pending
+		donationWith(StatusPending, "10 minutes", "10 minutes"): false, // task may still be retried
+		donationWith(StatusPending, "2 hours", ""):              false, // task waits in the outbox
+		donationWith(StatusSucceeded, "2 hours", "2 hours"):     false, // final
+		donationWith(StatusFailed, "2 hours", "2 hours"):        false, // final
+	}
+
+	got, err := s.ListStuck(ctx, 5*time.Minute, time.Hour, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]Stuck{}
+	for _, st := range got {
+		listed[st.ID] = st
+	}
+	for id, wantListed := range want {
+		st, ok := listed[id]
+		if ok != wantListed {
+			t.Errorf("donation %s: listed=%v, want %v", id, ok, wantListed)
+		}
+		if ok && st.IdempotencyKey == "" {
+			t.Errorf("donation %s listed without its idempotency key", id)
+		}
+	}
+}
+
+func TestPostgres_RequeueOnlyOldTasksOnce(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	old := newPending(t, s)
+	age(t, s, old.ID, "2 hours", "2 hours")
+	if ok, err := s.Requeue(ctx, old.ID, time.Hour); err != nil || !ok {
+		t.Fatalf("old task: requeued=%v err=%v, want true", ok, err)
+	}
+	var unpublished bool
+	if err := s.pool.QueryRow(ctx, `SELECT published_at IS NULL FROM outbox WHERE donation_id = $1`, old.ID).Scan(&unpublished); err != nil || !unpublished {
+		t.Fatalf("task is not back in the outbox (err %v)", err)
+	}
+	// A second reconciler (or the next pass) must not requeue it again.
+	if ok, _ := s.Requeue(ctx, old.ID, time.Hour); ok {
+		t.Fatal("requeued twice")
+	}
+
+	fresh := newPending(t, s)
+	age(t, s, fresh.ID, "10 minutes", "10 minutes")
+	if ok, _ := s.Requeue(ctx, fresh.ID, time.Hour); ok {
+		t.Fatal("requeued a task published 10 minutes ago")
 	}
 }

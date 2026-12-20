@@ -205,3 +205,54 @@ FOR UPDATE SKIP LOCKED`
 	}
 	return published, publishErr
 }
+
+// Stuck is a donation whose outcome the reconciler checks at the provider.
+type Stuck struct {
+	ID             string
+	IdempotencyKey string
+	Status         Status
+}
+
+// ListStuck returns up to limit donations, oldest first, that need a check
+// at the provider:
+//   - unknown for longer than unknownAfter. The grace period matters: a
+//     charge still in progress at the provider must not read as "none";
+//   - pending, with the task published longer than pendingAfter ago: its
+//     retries are over or the task was lost.
+//
+// A pending donation whose task still waits in the outbox (published_at is
+// NULL) is not stuck: the relay will send it.
+func (p *Postgres) ListStuck(ctx context.Context, unknownAfter, pendingAfter time.Duration, limit int) ([]Stuck, error) {
+	const sel = `
+SELECT d.id, d.idempotency_key, d.status
+FROM donations d
+JOIN outbox o ON o.donation_id = d.id
+WHERE (d.status = 'unknown' AND d.status_changed_at < now() - make_interval(secs => $1))
+   OR (d.status = 'pending' AND o.published_at < now() - make_interval(secs => $2))
+ORDER BY d.created_at
+LIMIT $3`
+	rows, err := p.pool.Query(ctx, sel, unknownAfter.Seconds(), pendingAfter.Seconds(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("list stuck: %w", err)
+	}
+	items, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Stuck])
+	if err != nil {
+		return nil, fmt.Errorf("read stuck: %w", err)
+	}
+	return items, nil
+}
+
+// Requeue puts the donation's task back for the relay to publish again, if
+// it was published longer than after ago, and reports whether it did.
+// The age check is part of the UPDATE: two reconcilers cannot both requeue
+// it, and a task just requeued is not requeued again until it is old.
+func (p *Postgres) Requeue(ctx context.Context, donationID string, after time.Duration) (bool, error) {
+	const upd = `
+UPDATE outbox SET published_at = NULL
+WHERE donation_id = $1 AND published_at < now() - make_interval(secs => $2)`
+	tag, err := p.pool.Exec(ctx, upd, donationID, after.Seconds())
+	if err != nil {
+		return false, fmt.Errorf("requeue: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
