@@ -1,0 +1,110 @@
+// mock-provider runs the fake payment provider. Its faults are set with
+// MOCK_* environment variables, so a chaos run is a matter of config.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/filimonovadm/donation-payments/internal/mockprovider"
+)
+
+func main() {
+	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	if err := run(log); err != nil {
+		log.Error("fatal", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(log *slog.Logger) error {
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	addr := getenv("ADDR", ":8090")
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	hs := &http.Server{
+		Addr:              addr,
+		Handler:           mockprovider.New(cfg, log).Routes(),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		log.Info("listening", "addr", addr, "config", fmt.Sprintf("%+v", cfg))
+		errCh <- hs.ListenAndServe()
+	}()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("listen: %w", err)
+		}
+		return nil
+	case <-ctx.Done():
+	}
+	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Requests held by the timeout fault do not finish in time; that is fine for a mock.
+	_ = hs.Shutdown(shutCtx)
+	return nil
+}
+
+func loadConfig() (mockprovider.Config, error) {
+	var cfg mockprovider.Config
+	var err error
+	if cfg.Latency, err = duration("MOCK_LATENCY", "0s"); err != nil {
+		return cfg, err
+	}
+	if cfg.HangFor, err = duration("MOCK_HANG_FOR", "30s"); err != nil {
+		return cfg, err
+	}
+	if cfg.ErrorRate, err = rate("MOCK_ERROR_RATE"); err != nil {
+		return cfg, err
+	}
+	if cfg.DeclineRate, err = rate("MOCK_DECLINE_RATE"); err != nil {
+		return cfg, err
+	}
+	if cfg.TimeoutRate, err = rate("MOCK_TIMEOUT_RATE"); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
+}
+
+func duration(key, def string) (time.Duration, error) {
+	d, err := time.ParseDuration(getenv(key, def))
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", key, err)
+	}
+	return d, nil
+}
+
+// rate reads a share between 0 and 1; empty means 0 (no faults).
+func rate(key string) (float64, error) {
+	v, err := strconv.ParseFloat(getenv(key, "0"), 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", key, err)
+	}
+	if v < 0 || v > 1 {
+		return 0, fmt.Errorf("%s: %v is not between 0 and 1", key, v)
+	}
+	return v, nil
+}
+
+func getenv(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}

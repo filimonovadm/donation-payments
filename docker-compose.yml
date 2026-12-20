@@ -61,6 +61,20 @@ services:
       nats:
         condition: service_healthy
 
+  provider:
+    build: .
+    entrypoint: ["/mock-provider"]
+    environment:
+      # Faults: shares between 0 and 1. Override for a chaos run, e.g.
+      # MOCK_TIMEOUT_RATE=0.5 docker compose up -d provider
+      MOCK_LATENCY: ${MOCK_LATENCY:-50ms}
+      MOCK_ERROR_RATE: ${MOCK_ERROR_RATE:-0}
+      MOCK_DECLINE_RATE: ${MOCK_DECLINE_RATE:-0}
+      MOCK_TIMEOUT_RATE: ${MOCK_TIMEOUT_RATE:-0}
+      MOCK_HANG_FOR: ${MOCK_HANG_FOR:-30s}
+    ports:
+      - "8091:8090"   # host 8091: 8090 is often taken on dev machines
+
 volumes:
   pgdata:
   natsdata:
