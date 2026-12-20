@@ -157,3 +157,28 @@ func TestCharge_Faults(t *testing.T) {
 		}
 	})
 }
+
+func TestListCharges(t *testing.T) {
+	_, ts := newTestServer(Config{})
+	defer ts.Close()
+	_, c1 := post(t, context.Background(), ts.URL, "k1", req1)
+	post(t, context.Background(), ts.URL, "k1", req1) // replay: still one charge
+	_, c2 := post(t, context.Background(), ts.URL, "k2", ChargeRequest{DonationID: "d2", AmountMinor: 1, Currency: "EUR"})
+
+	resp, err := http.Get(ts.URL + "/charges")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got []record
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	byKey := map[string]string{}
+	for _, r := range got {
+		byKey[r.Key] = r.ID
+	}
+	if len(got) != 2 || byKey["k1"] != c1.ID || byKey["k2"] != c2.ID {
+		t.Fatalf("got %+v, want k1=%s and k2=%s", got, c1.ID, c2.ID)
+	}
+}

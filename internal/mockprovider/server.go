@@ -96,6 +96,7 @@ func (s *Server) Routes() http.Handler {
 	})
 	mux.HandleFunc("POST /charges", s.createCharge)
 	mux.HandleFunc("GET /charges/{key}", s.getCharge)
+	mux.HandleFunc("GET /charges", s.listCharges)
 	return mux
 }
 
@@ -172,6 +173,19 @@ func (s *Server) getCharge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, c)
+}
+
+// listCharges returns every charge with its idempotency key: the
+// provider's side of a full reconciliation (a "settlement report").
+// No faults here: it is a tool for checking, not a client call.
+func (s *Server) listCharges(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	out := make([]record, 0, len(s.charges))
+	for key, c := range s.charges {
+		out = append(out, record{Key: key, Charge: c})
+	}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, out)
 }
 
 // chargeOnce returns the charge for key, creating it on first use.
