@@ -358,3 +358,103 @@ func TestPostgres_OutboxConcurrentRelaysSkipLockedRows(t *testing.T) {
 		t.Fatal("row is not marked published")
 	}
 }
+
+func newPending(t *testing.T, s *Postgres) Donation {
+	t.Helper()
+	d, _, err := s.Create(context.Background(), uniqueKey(t), "h1", Input{AmountMinor: 100, Currency: "EUR", CampaignID: "c1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestPostgres_SetStatusTransitions(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	type step struct {
+		to          Status
+		wantChanged bool
+	}
+	cases := []struct {
+		name  string
+		steps []step
+		final Status
+	}{
+		{"pending to succeeded is final", []step{
+			{StatusSucceeded, true}, {StatusFailed, false}, {StatusUnknown, false}, {StatusSucceeded, false},
+		}, StatusSucceeded},
+		{"pending to failed is final", []step{
+			{StatusFailed, true}, {StatusSucceeded, false},
+		}, StatusFailed},
+		{"unknown is resolved later", []step{
+			{StatusUnknown, true}, {StatusUnknown, false}, {StatusSucceeded, true}, {StatusFailed, false},
+		}, StatusSucceeded},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newPending(t, s)
+			for i, st := range tc.steps {
+				changed, err := s.SetStatus(ctx, d.ID, st.to)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if changed != st.wantChanged {
+					t.Fatalf("step %d (-> %s): changed=%v, want %v", i, st.to, changed, st.wantChanged)
+				}
+			}
+			got, err := s.Get(ctx, d.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != tc.final {
+				t.Fatalf("final status %s, want %s", got.Status, tc.final)
+			}
+		})
+	}
+}
+
+func TestPostgres_SetStatusRejectsPending(t *testing.T) {
+	s := testStore(t)
+	d := newPending(t, s)
+	if _, err := s.SetStatus(context.Background(), d.ID, StatusPending); err == nil {
+		t.Fatal("want error for a move to pending")
+	}
+}
+
+// The worker and a webhook may set a result at the same moment.
+// Exactly one of them must win.
+func TestPostgres_SetStatusConcurrentWritersOneWins(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	d := newPending(t, s)
+
+	const writers = 20
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	wins := 0
+	for i := range writers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			to := StatusSucceeded
+			if i%2 == 1 {
+				to = StatusFailed
+			}
+			changed, err := s.SetStatus(ctx, d.ID, to)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if changed {
+				mu.Lock()
+				wins++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if wins != 1 {
+		t.Fatalf("want exactly 1 writer to win, got %d", wins)
+	}
+}

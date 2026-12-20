@@ -109,6 +109,32 @@ func (p *Postgres) Get(ctx context.Context, id string) (Donation, error) {
 
 // scan reads the columns listed in cols. Columns selected after them
 // go into extra, in order.
+// allowedFrom lists, for each result status, the statuses a donation may
+// move from. succeeded and failed are final: nothing moves out of them.
+var allowedFrom = map[Status][]string{
+	StatusSucceeded: {string(StatusPending), string(StatusUnknown)},
+	StatusFailed:    {string(StatusPending), string(StatusUnknown)},
+	StatusUnknown:   {string(StatusPending)},
+}
+
+// SetStatus moves the donation to status to, if its current status allows
+// it, and reports whether it did. The check and the change are one UPDATE,
+// so when two writers race (the worker and a webhook), only one wins and
+// a final status is never overwritten. false is not an error: for example,
+// a task delivered again for a donation that already succeeded.
+func (p *Postgres) SetStatus(ctx context.Context, id string, to Status) (bool, error) {
+	from, ok := allowedFrom[to]
+	if !ok {
+		return false, fmt.Errorf("set status: %q is not a result status", to)
+	}
+	const upd = `UPDATE donations SET status = $2 WHERE id = $1 AND status = ANY($3)`
+	tag, err := p.pool.Exec(ctx, upd, id, string(to), from)
+	if err != nil {
+		return false, fmt.Errorf("set status: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 func scan(row pgx.Row, extra ...any) (Donation, error) {
 	var d Donation
 	var status string

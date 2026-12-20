@@ -9,7 +9,18 @@ import (
 
 type Status string
 
-const StatusPending Status = "pending"
+const (
+	// StatusPending: accepted, the provider has not been asked yet.
+	StatusPending Status = "pending"
+	// StatusSucceeded: the provider charged the donation. Final.
+	StatusSucceeded Status = "succeeded"
+	// StatusFailed: the provider declined the charge. Final.
+	StatusFailed Status = "failed"
+	// StatusUnknown: the provider did not answer in time, so the charge may
+	// or may not have happened. It is resolved later from the provider's
+	// side (webhook, reconciliation), never by charging again blindly.
+	StatusUnknown Status = "unknown"
+)
 
 type Donation struct {
 	ID          string    `json:"id"`
