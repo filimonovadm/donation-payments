@@ -62,6 +62,7 @@ services:
       RECONCILE_INTERVAL: ${RECONCILE_INTERVAL:-1m}
       UNKNOWN_AFTER: ${UNKNOWN_AFTER:-5m}
       PENDING_AFTER: ${PENDING_AFTER:-1h}
+      METRICS_ADDR: ":9100"
     depends_on:
       postgres:
         condition: service_healthy
@@ -91,7 +92,39 @@ services:
     ports:
       - "8091:8090"   # host 8091: 8090 is often taken on dev machines
 
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - promdata:/prometheus
+    ports:
+      - "9090:9090"
+    depends_on:
+      - api
+      - worker
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    environment:
+      # Local only: anyone who opens it can view the dashboard without a login.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/donations.json
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+
 volumes:
   pgdata:
   natsdata:
   providerdata:
+  promdata:
+  grafanadata:
