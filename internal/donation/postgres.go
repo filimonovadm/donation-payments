@@ -155,17 +155,10 @@ FOR UPDATE SKIP LOCKED`
 	if err != nil {
 		return 0, fmt.Errorf("select outbox: %w", err)
 	}
-	var items []OutboxItem
-	for rows.Next() {
-		var it OutboxItem
-		if err := rows.Scan(&it.ID, &it.DonationID, &it.IdempotencyKey); err != nil {
-			rows.Close()
-			return 0, fmt.Errorf("scan outbox: %w", err)
-		}
-		items = append(items, it)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	// CollectRows reads every row into OutboxItem (columns in field order)
+	// and closes rows, so the connection is free for the UPDATEs below.
+	items, err := pgx.CollectRows(rows, pgx.RowToStructByPos[OutboxItem])
+	if err != nil {
 		return 0, fmt.Errorf("read outbox: %w", err)
 	}
 
