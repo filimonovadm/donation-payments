@@ -44,7 +44,7 @@ func TestPostgres_ReplayReturnsSameRow(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	key := uniqueKey(t)
-	n := NewDonation{AmountMinor: 1000, Currency: "EUR", CampaignID: "c1"}
+	n := Input{AmountMinor: 1000, Currency: "EUR", CampaignID: "c1"}
 
 	a, created, err := s.Create(ctx, key, "h1", n)
 	if err != nil || !created {
@@ -66,7 +66,7 @@ func TestPostgres_KeyReuseWithDifferentHash(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	key := uniqueKey(t)
-	n := NewDonation{AmountMinor: 1000, Currency: "EUR", CampaignID: "c1"}
+	n := Input{AmountMinor: 1000, Currency: "EUR", CampaignID: "c1"}
 
 	if _, _, err := s.Create(ctx, key, "h1", n); err != nil {
 		t.Fatal(err)
@@ -82,7 +82,7 @@ func TestPostgres_ConcurrentSameKeyCreatesOneRow(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	key := uniqueKey(t)
-	n := NewDonation{AmountMinor: 500, Currency: "USD", CampaignID: "c1"}
+	n := Input{AmountMinor: 500, Currency: "USD", CampaignID: "c1"}
 
 	const workers = 50
 	var (
@@ -136,7 +136,7 @@ func TestPostgres_OutboxFailureRollsBackDonation(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	key := uniqueKey(t)
-	n := NewDonation{AmountMinor: 700, Currency: "EUR", CampaignID: "c1"}
+	n := Input{AmountMinor: 700, Currency: "EUR", CampaignID: "c1"}
 
 	const constraint = "test_reject_key"
 	addSQL := fmt.Sprintf(`ALTER TABLE outbox ADD CONSTRAINT %s CHECK (idempotency_key <> '%s') NOT VALID`, constraint, key)
@@ -198,7 +198,7 @@ func isPublished(t *testing.T, s *Postgres, key string) bool {
 func TestPostgres_OutboxPublishedOnce(t *testing.T) {
 	s := testStore(t)
 	key := uniqueKey(t)
-	if _, _, err := s.Create(context.Background(), key, "h1", NewDonation{AmountMinor: 500, Currency: "EUR", CampaignID: "c1"}); err != nil {
+	if _, _, err := s.Create(context.Background(), key, "h1", Input{AmountMinor: 500, Currency: "EUR", CampaignID: "c1"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -218,7 +218,7 @@ func TestPostgres_OutboxPublishErrorKeepsRow(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	key := uniqueKey(t)
-	if _, _, err := s.Create(ctx, key, "h1", NewDonation{AmountMinor: 700, Currency: "EUR", CampaignID: "c1"}); err != nil {
+	if _, _, err := s.Create(ctx, key, "h1", Input{AmountMinor: 700, Currency: "EUR", CampaignID: "c1"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -246,7 +246,7 @@ func TestPostgres_OutboxConcurrentRelaysSkipLockedRows(t *testing.T) {
 	ctx := context.Background()
 	key := uniqueKey(t)
 	drainOutbox(t, s) // start from an empty outbox
-	if _, _, err := s.Create(ctx, key, "h1", NewDonation{AmountMinor: 900, Currency: "EUR", CampaignID: "c1"}); err != nil {
+	if _, _, err := s.Create(ctx, key, "h1", Input{AmountMinor: 900, Currency: "EUR", CampaignID: "c1"}); err != nil {
 		t.Fatal(err)
 	}
 

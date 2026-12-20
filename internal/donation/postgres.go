@@ -42,7 +42,7 @@ const cols = `id, amount_minor, currency, campaign_id, status, created_at`
 //
 // Новый донат и его задача в outbox пишутся в одной транзакции:
 // либо сохраняются оба, либо ни один. Так донат не останется без задачи.
-func (p *Postgres) Create(ctx context.Context, key, hash string, n NewDonation) (Donation, bool, error) {
+func (p *Postgres) Create(ctx context.Context, key, hash string, n Input) (Donation, bool, error) {
 	const insert = `
 INSERT INTO donations (idempotency_key, request_hash, amount_minor, currency, campaign_id)
 VALUES ($1, $2, $3, $4, $5)

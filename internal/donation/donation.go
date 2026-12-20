@@ -20,9 +20,9 @@ type Donation struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-// NewDonation — то, что присылает клиент. Порядок и теги полей влияют на
+// Input — то, что присылает клиент. Порядок и теги полей влияют на
 // хеш запроса, поэтому их нельзя менять без причины.
-type NewDonation struct {
+type Input struct {
 	AmountMinor int64  `json:"amount_minor"`
 	Currency    string `json:"currency"`
 	CampaignID  string `json:"campaign_id"`
@@ -37,7 +37,7 @@ var (
 type Store interface {
 	// Create создаёт донат. Если ключ уже встречался с тем же запросом,
 	// возвращает ранее созданный донат и created=false.
-	Create(ctx context.Context, key, requestHash string, n NewDonation) (d Donation, created bool, err error)
+	Create(ctx context.Context, key, requestHash string, n Input) (d Donation, created bool, err error)
 	Get(ctx context.Context, id string) (Donation, error)
 	Ping(ctx context.Context) error
 }

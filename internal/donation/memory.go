@@ -25,7 +25,7 @@ func NewMemory() *Memory {
 	return &Memory{byKey: map[string]memEntry{}, byID: map[string]Donation{}}
 }
 
-func (m *Memory) Create(_ context.Context, key, hash string, n NewDonation) (Donation, bool, error) {
+func (m *Memory) Create(_ context.Context, key, hash string, n Input) (Donation, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 

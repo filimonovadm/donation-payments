@@ -101,7 +101,7 @@ func (s *Server) createDonation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	n := donation.NewDonation{AmountMinor: req.AmountMinor, Currency: req.Currency, CampaignID: req.CampaignID}
+	n := donation.Input{AmountMinor: req.AmountMinor, Currency: req.Currency, CampaignID: req.CampaignID}
 	d, created, err := s.store.Create(r.Context(), key, requestHash(n), n)
 	switch {
 	case errors.Is(err, donation.ErrKeyReuse):
@@ -148,7 +148,7 @@ func validate(r createRequest) string {
 
 // requestHash — отпечаток тела запроса. Нужен, чтобы отличить честный повтор
 // от попытки использовать тот же ключ для другого платежа.
-func requestHash(n donation.NewDonation) string {
+func requestHash(n donation.Input) string {
 	// The error is ignored on purpose: a struct of ints and strings
 	// always marshals, json.Marshal fails only on channels, funcs and cycles.
 	b, _ := json.Marshal(n)
