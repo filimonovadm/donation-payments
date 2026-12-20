@@ -9,10 +9,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	mrand "math/rand/v2"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 )
@@ -60,10 +62,14 @@ type Server struct {
 	chance func(p float64) bool
 
 	mu sync.Mutex
-	// Charges by idempotency key. In memory: a restart forgets them, which
-	// a real provider never does. Good enough for a local mock.
+	// Charges by idempotency key. Without a journal file (see UseFile) they
+	// live only in memory and a restart forgets them.
 	charges map[string]Charge
+	file    *os.File
 }
+
+// errKeyReused means the key was used before with a different request.
+var errKeyReused = errors.New("idempotency key reused with a different request")
 
 func New(cfg Config, log *slog.Logger) *Server {
 	return &Server{
@@ -105,9 +111,14 @@ func (s *Server) createCharge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	c, replayed, ok := s.chargeOnce(key, req)
-	if !ok {
+	c, replayed, err := s.chargeOnce(key, req)
+	if errors.Is(err, errKeyReused) {
 		writeError(w, http.StatusUnprocessableEntity, "Idempotency-Key was already used with a different request")
+		return
+	}
+	if err != nil {
+		log.Error("cannot save charge", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 	if replayed {
@@ -129,15 +140,18 @@ func (s *Server) createCharge(w http.ResponseWriter, r *http.Request) {
 }
 
 // chargeOnce returns the charge for key, creating it on first use.
-// ok is false if the key was used before with a different request.
 // The check and the insert happen under one lock, so two concurrent
-// requests with the same key create one charge.
-func (s *Server) chargeOnce(key string, req ChargeRequest) (c Charge, replayed, ok bool) {
+// requests with the same key create one charge. A new charge is saved to
+// the journal before it is put in memory: if saving fails, the charge does
+// not exist and the client gets a 500.
+func (s *Server) chargeOnce(key string, req ChargeRequest) (c Charge, replayed bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if c, found := s.charges[key]; found {
-		same := c.DonationID == req.DonationID && c.AmountMinor == req.AmountMinor && c.Currency == req.Currency
-		return c, true, same
+		if c.DonationID != req.DonationID || c.AmountMinor != req.AmountMinor || c.Currency != req.Currency {
+			return Charge{}, false, errKeyReused
+		}
+		return c, true, nil
 	}
 	status := StatusSucceeded
 	if s.chance(s.cfg.DeclineRate) {
@@ -150,8 +164,11 @@ func (s *Server) chargeOnce(key string, req ChargeRequest) (c Charge, replayed, 
 		AmountMinor: req.AmountMinor,
 		Currency:    req.Currency,
 	}
+	if err := s.save(key, c); err != nil {
+		return Charge{}, false, err
+	}
 	s.charges[key] = c
-	return c, false, true
+	return c, false, nil
 }
 
 // wait sleeps for d and reports false if the request was cancelled first.
