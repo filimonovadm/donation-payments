@@ -2,6 +2,104 @@
 
 Regions, availability zones and the payment provider are emulated.
 
+## Architecture
+
+Target design. Green boxes and solid arrows are implemented; grey dashed ones are planned.
+
+```mermaid
+flowchart LR
+    donor(["Donor<br/>widget on an NPO site"])
+
+    subgraph edge ["Edge"]
+        cdn["CDN<br/>widget JS, static"]
+        lb["Global LB / GeoDNS<br/>health checks"]
+    end
+
+    subgraph region ["Region · Kubernetes · 3 zones"]
+        api["donation-api<br/>Idempotency-Key"]
+        db[("Postgres<br/>unique index on key")]
+        q[["NATS JetStream<br/>job queue"]]
+        worker["payment-worker<br/>retries · circuit breaker"]
+        wh["webhook endpoint<br/>HMAC · event_id"]
+        rec["reconciliation<br/>every N minutes"]
+    end
+
+    psp["Mock payment provider<br/>timeouts · 5xx · duplicate webhooks"]
+    obs["Prometheus + Grafana<br/>SLI: successful donations"]
+
+    donor -.-> cdn
+    donor -.-> lb -.-> api
+    api --> db
+    api -.-> q -.-> worker -.-> psp
+    worker -.-> db
+    psp -.->|webhook| wh -.-> db
+    rec -.-> psp
+    rec -.-> db
+    api -.->|metrics| obs
+    worker -.->|metrics| obs
+
+    classDef done fill:#d3f9d8,stroke:#2b8a3e,color:#1b4332
+    classDef planned fill:#f1f3f5,stroke:#868e96,stroke-dasharray:5 5,color:#495057
+    classDef ext fill:#e7f5ff,stroke:#1971c2,color:#0b3d6b
+    class api,db done
+    class cdn,lb,q,worker,wh,rec,obs planned
+    class donor,psp ext
+```
+
+### Life of one donation
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant D as Donor widget
+    participant A as donation-api
+    participant DB as Postgres
+    participant Q as Queue
+    participant W as payment-worker
+    participant P as Payment provider
+
+    D->>A: POST /donations + Idempotency-Key
+    A->>DB: INSERT ... ON CONFLICT DO NOTHING
+    alt new key
+        DB-->>A: row created, status pending
+        A->>Q: publish job (message id = key)
+        A-->>D: 201 Created
+    else same key, same body
+        DB-->>A: existing row
+        A-->>D: 200 OK + Idempotent-Replayed
+    else same key, different body
+        A-->>D: 422 Unprocessable Entity
+    end
+
+    Note over Q,P: planned from step 2
+    Q->>W: deliver job (at-least-once)
+    W->>P: charge with the same idempotency key
+    alt provider answers
+        P-->>W: succeeded / failed
+        W->>DB: update status
+    else timeout
+        W->>DB: status unknown, no blind retry
+    end
+    P-)A: signed webhook with event_id
+    A->>DB: store event, update status idempotently
+```
+
+Key ideas:
+
+- **No double charge.** The database enforces one row per idempotency key, so concurrent retries cannot both win.
+- **No lost payment.** The queue absorbs peaks and provider outages; webhooks plus periodic reconciliation catch anything that slips through.
+- **Unknown is a real state.** After a timeout the worker asks the provider instead of retrying blindly.
+
+## Status
+
+| Part | State |
+|---|---|
+| Intake API, idempotency, health probes, graceful shutdown | done |
+| Queue, payment worker, mock provider | planned |
+| Webhooks, reconciliation, chaos test | planned |
+| Metrics, dashboards, k6 load test | planned |
+| Kubernetes in kind with 3 emulated zones | planned |
+
 ## Step 1: intake API with idempotency
 
 - `POST /donations` requires an `Idempotency-Key` header.
