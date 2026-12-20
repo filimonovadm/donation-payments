@@ -151,3 +151,17 @@ func TestHealthz_IgnoresShutdown(t *testing.T) {
 		t.Fatalf("liveness must stay 200 during shutdown, got %d", rec.Code)
 	}
 }
+
+func TestMetrics_ServedAndCountRequests(t *testing.T) {
+	_, h, _ := newTestServer(t)
+	post(h, "metrics-k1", okBody)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/metrics: %d", rec.Code)
+	}
+	if want := `http_requests_total{code="201",route="POST /donations"}`; !strings.Contains(rec.Body.String(), want) {
+		t.Fatalf("/metrics has no %s", want)
+	}
+}

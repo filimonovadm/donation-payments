@@ -299,3 +299,13 @@ WHERE idempotency_key = $1 AND status = ANY($3)`
 	}
 	return false, nil
 }
+
+// OutboxBacklog counts tasks not yet published. The partial index on
+// unpublished rows keeps this cheap.
+func (p *Postgres) OutboxBacklog(ctx context.Context) (int, error) {
+	var n int
+	if err := p.pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE published_at IS NULL`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("outbox backlog: %w", err)
+	}
+	return n, nil
+}

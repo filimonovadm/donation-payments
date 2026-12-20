@@ -702,3 +702,18 @@ func TestPostgres_ApplyEventConcurrentCopiesStoredOnce(t *testing.T) {
 		t.Fatalf("%d copies were applied, want exactly 1", n)
 	}
 }
+
+func TestPostgres_OutboxBacklog(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	drainOutbox(t, s)
+	newPending(t, s)
+	newPending(t, s)
+	if n, err := s.OutboxBacklog(ctx); err != nil || n != 2 {
+		t.Fatalf("backlog %d (err %v), want 2", n, err)
+	}
+	drainOutbox(t, s)
+	if n, err := s.OutboxBacklog(ctx); err != nil || n != 0 {
+		t.Fatalf("backlog %d after publishing (err %v), want 0", n, err)
+	}
+}

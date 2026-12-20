@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/filimonovadm/donation-payments/internal/donation"
+	"github.com/filimonovadm/donation-payments/internal/metrics"
 	"github.com/filimonovadm/donation-payments/internal/queue"
 )
 
@@ -30,10 +31,14 @@ func runRelay(ctx context.Context, log *slog.Logger, store *donation.Postgres, p
 	for {
 		passCtx, cancel := context.WithTimeout(ctx, relayPassTimeout)
 		n, err := store.PublishOutbox(passCtx, relayBatch, publish)
-		cancel()
 		if err != nil && ctx.Err() == nil {
 			log.Warn("outbox relay pass failed", "published", n, "err", err)
 		}
+		// Growing backlog = the queue is down or the relay is too slow.
+		if backlog, err := store.OutboxBacklog(passCtx); err == nil {
+			metrics.OutboxBacklog.Set(float64(backlog))
+		}
+		cancel()
 		if n == relayBatch {
 			continue
 		}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/filimonovadm/donation-payments/internal/donation"
+	"github.com/filimonovadm/donation-payments/internal/metrics"
 	"github.com/filimonovadm/donation-payments/internal/webhook"
 )
 
@@ -55,7 +56,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /donations", s.createDonation)
 	mux.HandleFunc("GET /donations/{id}", s.getDonation)
 	mux.HandleFunc("POST /webhooks/provider", s.providerWebhook)
-	return mux
+	mux.Handle("GET /metrics", metrics.Handler())
+	return metrics.Instrument(mux)
 }
 
 func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
