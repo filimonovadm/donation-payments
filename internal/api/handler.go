@@ -149,6 +149,8 @@ func validate(r createRequest) string {
 // requestHash — отпечаток тела запроса. Нужен, чтобы отличить честный повтор
 // от попытки использовать тот же ключ для другого платежа.
 func requestHash(n donation.NewDonation) string {
+	// The error is ignored on purpose: a struct of ints and strings
+	// always marshals, json.Marshal fails only on channels, funcs and cycles.
 	b, _ := json.Marshal(n)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
