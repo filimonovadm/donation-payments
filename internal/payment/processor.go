@@ -68,8 +68,7 @@ func (p *Processor) Handle(ctx context.Context, t queue.Task) error {
 
 	to, err := p.charge(ctx, t.IdempotencyKey, d)
 	if err != nil {
-		log.Warn("charge failed, will retry", "err", err)
-		return err
+		return err // the consumer logs it, with the attempt number
 	}
 	if _, err := p.Store.SetStatus(ctx, d.ID, to); err != nil {
 		// The provider has answered but the status is not saved. Retry: the
