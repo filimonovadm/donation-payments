@@ -64,8 +64,9 @@ func run(log *slog.Logger) error {
 	// Run returns after SIGTERM, once the current batch is done.
 	// Tasks it did not get to are handed back to JetStream.
 	p := &payment.Processor{
-		Store:         store,
-		Provider:      provider.New(providerURL),
+		Store: store,
+		// 5 failures in a row open the breaker for 30 s.
+		Provider:      payment.NewBreaker(provider.New(providerURL), 5, 30*time.Second, log),
 		Log:           log,
 		ChargeTimeout: chargeTimeout,
 	}
