@@ -1,0 +1,153 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"donation-backend/internal/donation"
+)
+
+func newTestServer(t *testing.T) (*Server, http.Handler, *donation.Memory) {
+	t.Helper()
+	store := donation.NewMemory()
+	s := New(store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return s, s.Routes(), store
+}
+
+func post(h http.Handler, key, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/donations", strings.NewReader(body))
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+const okBody = `{"amount_minor":2500,"currency":"USD","campaign_id":"giving-tuesday"}`
+
+func decode(t *testing.T, rec *httptest.ResponseRecorder) donation.Donation {
+	t.Helper()
+	var d donation.Donation
+	if err := json.Unmarshal(rec.Body.Bytes(), &d); err != nil {
+		t.Fatalf("decode: %v (%s)", err, rec.Body.String())
+	}
+	return d
+}
+
+func TestCreate_NewThenReplay(t *testing.T) {
+	_, h, _ := newTestServer(t)
+
+	first := post(h, "key-1", okBody)
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first: want 201, got %d: %s", first.Code, first.Body.String())
+	}
+	second := post(h, "key-1", okBody)
+	if second.Code != http.StatusOK {
+		t.Fatalf("replay: want 200, got %d", second.Code)
+	}
+	if second.Header().Get("Idempotent-Replayed") != "true" {
+		t.Fatal("replay must set Idempotent-Replayed: true")
+	}
+	if decode(t, first).ID != decode(t, second).ID {
+		t.Fatal("replay must return the same donation id")
+	}
+}
+
+func TestCreate_SameKeyDifferentBody(t *testing.T) {
+	_, h, _ := newTestServer(t)
+	post(h, "key-1", okBody)
+
+	rec := post(h, "key-1", `{"amount_minor":9999,"currency":"USD","campaign_id":"giving-tuesday"}`)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("want 422, got %d", rec.Code)
+	}
+}
+
+func TestCreate_DifferentKeysAreDifferentDonations(t *testing.T) {
+	_, h, _ := newTestServer(t)
+	a := decode(t, post(h, "key-a", okBody))
+	b := decode(t, post(h, "key-b", okBody))
+	if a.ID == b.ID {
+		t.Fatal("different keys must create different donations")
+	}
+}
+
+func TestCreate_Validation(t *testing.T) {
+	_, h, _ := newTestServer(t)
+	cases := map[string]struct{ key, body string }{
+		"no key":             {"", okBody},
+		"bad json":           {"k", `{`},
+		"unknown field":      {"k", `{"amount_minor":1,"currency":"USD","campaign_id":"c","card":"4242"}`},
+		"zero amount":        {"k", `{"amount_minor":0,"currency":"USD","campaign_id":"c"}`},
+		"negative amount":    {"k", `{"amount_minor":-5,"currency":"USD","campaign_id":"c"}`},
+		"huge amount":        {"k", `{"amount_minor":999999999999,"currency":"USD","campaign_id":"c"}`},
+		"lowercase currency": {"k", `{"amount_minor":1,"currency":"usd","campaign_id":"c"}`},
+		"bad campaign":       {"k", `{"amount_minor":1,"currency":"USD","campaign_id":"a b"}`},
+		"trailing data":      {"k", okBody + `{}`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if rec := post(h, c.key, c.body); rec.Code != http.StatusBadRequest {
+				t.Fatalf("want 400, got %d: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestGet(t *testing.T) {
+	_, h, _ := newTestServer(t)
+	d := decode(t, post(h, "key-1", okBody))
+
+	req := httptest.NewRequest(http.MethodGet, "/donations/"+d.ID, nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || decode(t, rec).ID != d.ID {
+		t.Fatalf("get: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/donations/does-not-exist", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("want 404, got %d", rec.Code)
+	}
+}
+
+func TestReadyz(t *testing.T) {
+	s, h, store := newTestServer(t)
+	get := func() int {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		return rec.Code
+	}
+
+	if c := get(); c != http.StatusOK {
+		t.Fatalf("healthy: want 200, got %d", c)
+	}
+	store.PingFn = func() error { return errors.New("db down") }
+	if c := get(); c != http.StatusServiceUnavailable {
+		t.Fatalf("db down: want 503, got %d", c)
+	}
+	store.PingFn = nil
+	s.SetShuttingDown()
+	if c := get(); c != http.StatusServiceUnavailable {
+		t.Fatalf("shutting down: want 503, got %d", c)
+	}
+}
+
+func TestHealthz_IgnoresShutdown(t *testing.T) {
+	s, h, _ := newTestServer(t)
+	s.SetShuttingDown()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("liveness must stay 200 during shutdown, got %d", rec.Code)
+	}
+}

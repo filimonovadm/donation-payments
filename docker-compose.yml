@@ -1,0 +1,28 @@
+# Только для локальной разработки: пароль ниже тестовый.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: donation
+      POSTGRES_PASSWORD: donation-dev
+      POSTGRES_DB: donation
+    ports:
+      - "5433:5432"
+    volumes:
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U donation -d donation"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgres://donation:donation-dev@postgres:5432/donation?sslmode=disable
+      ADDR: ":8080"
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
