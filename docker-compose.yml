@@ -122,6 +122,19 @@ services:
     depends_on:
       - prometheus
 
+  # Load test, not started by "up": docker compose --profile load run --rm k6
+  k6:
+    image: grafana/k6:1.2.3
+    profiles: ["load"]
+    command: ["run", "/load/donations.js"]
+    environment:
+      API_URL: http://api:8080
+      BASE_RPS: ${BASE_RPS:-5}
+    volumes:
+      - ./load:/load:ro
+    depends_on:
+      - api
+
 volumes:
   pgdata:
   natsdata:
