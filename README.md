@@ -1,6 +1,31 @@
 # donation-backend
 
-Regions, availability zones and the payment provider are emulated.
+Payment intake backend for online fundraising. Donors give to non-profits through a widget embedded on the NPO's site,
+and the backend must accept every donation exactly once: through traffic peaks, payment provider failures and the loss of a whole availability zone.
+
+I designed this system and am building it end to end: API, data model, queueing, failure handling and the infrastructure around it.
+
+## The problem
+
+Fundraising traffic is spiky: a campaign launch or Giving Tuesday brings 20× the usual load within minutes.
+Payment providers time out and send duplicate webhooks, and clients retry. Three failures matter most:
+
+- **Double charge.** A retried request turns into a second payment.
+- **Lost payment.** A donation is accepted but never reaches the provider, or the provider charged and we have no record of it.
+- **Downtime at the peak.** A deploy, a node or a zone failure drops donations at the moment they matter most.
+
+## How the design handles it
+
+| Risk | Decision | State |
+|---|---|---|
+| Double charge | `Idempotency-Key` on every request, enforced by a unique index and `INSERT … ON CONFLICT DO NOTHING`. Verified with 50 concurrent requests against real Postgres. | done |
+| Task lost between DB and queue | Transactional outbox: the donation and its task commit together; a relay publishes at-least-once and JetStream drops duplicates by message ID. | in progress |
+| Provider timeouts | `unknown` is a first-class status: no blind retries, the worker and reconciliation ask the provider. | planned |
+| Duplicate webhooks | HMAC signature check, idempotency by `event_id`, store first and process second. | planned |
+| Peaks, deploys, zone loss | Stateless API, the queue absorbs load, readiness drains traffic before shutdown; Kubernetes across 3 zones with PDB, HPA and topology spread. | partly done |
+
+**Scope.** The payment provider, regions and zones are emulated (mock provider, Docker Compose, kind), so the whole system,
+including failure injection, runs on one machine. No real payments or card data are processed.
 
 ## Architecture
 
@@ -84,18 +109,13 @@ sequenceDiagram
     A->>DB: store event, update status idempotently
 ```
 
-Key ideas:
-
-- **No double charge.** The database enforces one row per idempotency key, so concurrent retries cannot both win.
-- **No lost payment.** The queue absorbs peaks and provider outages; webhooks plus periodic reconciliation catch anything that slips through.
-- **Unknown is a real state.** After a timeout the worker asks the provider instead of retrying blindly.
-
 ## Status
 
 | Part | State |
 |---|---|
 | Intake API, idempotency, health probes, graceful shutdown | done |
-| Queue, payment worker, mock provider | planned |
+| NATS JetStream, transactional outbox | in progress |
+| Payment worker, mock provider | planned |
 | Webhooks, reconciliation, chaos test | planned |
 | Metrics, dashboards, k6 load test | planned |
 | Kubernetes in kind with 3 emulated zones | planned |
