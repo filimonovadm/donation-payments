@@ -49,6 +49,15 @@ services:
       nats:
         condition: service_healthy
 
+  worker:
+    build: .
+    entrypoint: ["/payment-worker"]
+    environment:
+      NATS_URL: nats://nats:4222
+    depends_on:
+      nats:
+        condition: service_healthy
+
 volumes:
   pgdata:
   natsdata:
