@@ -38,6 +38,9 @@ type Config struct {
 	WebhookSecret []byte
 	// WebhookDupRate is the share of events sent twice.
 	WebhookDupRate float64
+	// WebhookDelay holds every event back before the first try, as real
+	// providers often do: the event then comes after our call timed out.
+	WebhookDelay time.Duration
 }
 
 // ChargeRequest is what the client sends to POST /charges.

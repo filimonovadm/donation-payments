@@ -95,6 +95,9 @@ func loadConfig() (mockprovider.Config, error) {
 	if cfg.WebhookDupRate, err = rate("MOCK_WEBHOOK_DUP_RATE"); err != nil {
 		return cfg, err
 	}
+	if cfg.WebhookDelay, err = duration("MOCK_WEBHOOK_DELAY", "0s"); err != nil {
+		return cfg, err
+	}
 	cfg.WebhookURL = os.Getenv("MOCK_WEBHOOK_URL")
 	cfg.WebhookSecret = []byte(os.Getenv("WEBHOOK_SECRET"))
 	if cfg.WebhookURL != "" && len(cfg.WebhookSecret) == 0 {

@@ -50,6 +50,7 @@ func (s *Server) notify(key string, c Charge) {
 // deliver sends one copy of an event until it gets a 2xx, or gives up.
 func (s *Server) deliver(eventID string, body []byte) {
 	log := s.log.With("event_id", eventID)
+	time.Sleep(s.cfg.WebhookDelay)
 	delay := s.webhookRetry
 	for attempt := 1; attempt <= webhookAttempts; attempt++ {
 		err := s.postWebhook(body)

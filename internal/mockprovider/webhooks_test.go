@@ -111,6 +111,19 @@ func TestWebhook_RetriedUntilAccepted(t *testing.T) {
 	}
 }
 
+func TestWebhook_Delayed(t *testing.T) {
+	rc := &receiver{}
+	_, ts := newHookServer(t, Config{WebhookDelay: 300 * time.Millisecond}, rc)
+	post(t, context.Background(), ts.URL, "k1", req1)
+	time.Sleep(150 * time.Millisecond)
+	if n := len(rc.got()); n != 0 {
+		t.Fatalf("event arrived before WebhookDelay (%d events)", n)
+	}
+	if evs := waitEvents(t, rc, 1); len(evs) != 1 {
+		t.Fatalf("got %d events after the delay, want 1", len(evs))
+	}
+}
+
 // A duplicate is the same event: the receiver dedups by event_id.
 func TestWebhook_DuplicateHasSameEventID(t *testing.T) {
 	rc := &receiver{}
