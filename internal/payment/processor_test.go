@@ -76,6 +76,7 @@ func TestHandle(t *testing.T) {
 		{name: "provider timeout is unknown, not retried", status: donation.StatusPending, providerErr: ErrTimeout, wantCalls: 1, wantStatus: donation.StatusUnknown},
 		{name: "hung provider is unknown, not retried", status: donation.StatusPending, block: true, wantCalls: 1, wantStatus: donation.StatusUnknown},
 		{name: "temporary error is retried", status: donation.StatusPending, providerErr: errors.New("503"), wantErr: true, wantCalls: 1, wantStatus: donation.StatusPending},
+		{name: "open breaker is retried", status: donation.StatusPending, providerErr: ErrBreakerOpen, wantErr: true, wantCalls: 1, wantStatus: donation.StatusPending},
 		{name: "already succeeded is not charged again", status: donation.StatusSucceeded, wantCalls: 0, wantStatus: donation.StatusSucceeded},
 		{name: "unknown is not charged again", status: donation.StatusUnknown, wantCalls: 0, wantStatus: donation.StatusUnknown},
 		{name: "database down before charge is retried", status: donation.StatusPending, getErr: errors.New("db down"), wantErr: true, wantCalls: 0, wantStatus: donation.StatusPending},
