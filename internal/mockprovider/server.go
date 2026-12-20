@@ -86,6 +86,7 @@ func (s *Server) Routes() http.Handler {
 		_, _ = io.WriteString(w, "ok")
 	})
 	mux.HandleFunc("POST /charges", s.createCharge)
+	mux.HandleFunc("GET /charges/{key}", s.getCharge)
 	return mux
 }
 
@@ -135,6 +136,28 @@ func (s *Server) createCharge(w http.ResponseWriter, r *http.Request) {
 	}
 	if replayed {
 		w.Header().Set("Idempotent-Replayed", "true")
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+// getCharge answers "what happened to the charge with this key?":
+// 200 with the charge, or 404 if there is none (nothing was charged).
+// Latency and 503s apply here too, like on any real API call.
+func (s *Server) getCharge(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	if !wait(r.Context(), s.cfg.Latency) {
+		return
+	}
+	if s.chance(s.cfg.ErrorRate) {
+		writeError(w, http.StatusServiceUnavailable, "temporarily unavailable")
+		return
+	}
+	s.mu.Lock()
+	c, found := s.charges[key]
+	s.mu.Unlock()
+	if !found {
+		writeError(w, http.StatusNotFound, "no charge with this Idempotency-Key")
+		return
 	}
 	writeJSON(w, http.StatusOK, c)
 }

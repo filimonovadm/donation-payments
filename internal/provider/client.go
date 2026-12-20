@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 
 	"github.com/filimonovadm/donation-payments/internal/donation"
 	"github.com/filimonovadm/donation-payments/internal/payment"
@@ -66,8 +67,39 @@ func (c *Client) Charge(ctx context.Context, idempotencyKey string, d donation.D
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512)) // for the log only
 		return fmt.Errorf("provider answered %d: %s", resp.StatusCode, bytes.TrimSpace(msg))
 	}
+	return decodeStatus(resp.Body)
+}
+
+// Lookup asks the provider what happened to the charge made under
+// idempotencyKey. It answers like Charge: nil for succeeded,
+// payment.ErrDeclined for declined, payment.ErrNoCharge if the provider
+// never charged this key, and any other error for a temporary failure.
+func (c *Client) Lookup(ctx context.Context, idempotencyKey string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/charges/"+url.PathEscape(idempotencyKey), nil)
+	if err != nil {
+		return fmt.Errorf("build request: %w", err)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("lookup request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return decodeStatus(resp.Body)
+	case http.StatusNotFound:
+		return payment.ErrNoCharge
+	default:
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("provider answered %d: %s", resp.StatusCode, bytes.TrimSpace(msg))
+	}
+}
+
+// decodeStatus turns a charge in the response body into nil or ErrDeclined.
+func decodeStatus(body io.Reader) error {
 	var cr chargeResponse
-	if err := json.NewDecoder(resp.Body).Decode(&cr); err != nil {
+	if err := json.NewDecoder(body).Decode(&cr); err != nil {
 		return fmt.Errorf("decode charge: %w", err)
 	}
 	switch cr.Status {

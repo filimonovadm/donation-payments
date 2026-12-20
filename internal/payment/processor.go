@@ -18,6 +18,8 @@ var (
 	ErrDeclined = errors.New("payment declined")
 	// ErrTimeout: the provider did not answer in time. The charge may have happened.
 	ErrTimeout = errors.New("provider timeout")
+	// ErrNoCharge: the provider has no charge under this key, so no money was taken.
+	ErrNoCharge = errors.New("no such charge")
 )
 
 // Provider charges a donation. The idempotency key goes to the provider,
