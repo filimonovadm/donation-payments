@@ -458,3 +458,39 @@ func TestPostgres_SetStatusConcurrentWritersOneWins(t *testing.T) {
 		t.Fatalf("want exactly 1 writer to win, got %d", wins)
 	}
 }
+
+// status_changed_at moves only when the status really changes.
+func TestPostgres_SetStatusStampsChangeTime(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	d := newPending(t, s)
+	changedAt := func() time.Time {
+		t.Helper()
+		var at time.Time
+		if err := s.pool.QueryRow(ctx, `SELECT status_changed_at FROM donations WHERE id = $1`, d.ID).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	// Pretend the donation was created an hour ago.
+	if _, err := s.pool.Exec(ctx, `UPDATE donations SET status_changed_at = now() - interval '1 hour' WHERE id = $1`, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	old := changedAt()
+
+	if _, err := s.SetStatus(ctx, d.ID, StatusUnknown); err != nil {
+		t.Fatal(err)
+	}
+	unknownAt := changedAt()
+	if !unknownAt.After(old.Add(59 * time.Minute)) {
+		t.Fatalf("status_changed_at %v did not move to now after the change", unknownAt)
+	}
+
+	// A refused move (unknown -> unknown) must not touch it.
+	if changed, err := s.SetStatus(ctx, d.ID, StatusUnknown); err != nil || changed {
+		t.Fatalf("changed=%v err=%v, want a refused move", changed, err)
+	}
+	if got := changedAt(); !got.Equal(unknownAt) {
+		t.Fatalf("refused move changed status_changed_at: %v -> %v", unknownAt, got)
+	}
+}

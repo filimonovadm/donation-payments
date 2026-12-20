@@ -127,7 +127,7 @@ func (p *Postgres) SetStatus(ctx context.Context, id string, to Status) (bool, e
 	if !ok {
 		return false, fmt.Errorf("set status: %q is not a result status", to)
 	}
-	const upd = `UPDATE donations SET status = $2 WHERE id = $1 AND status = ANY($3)`
+	const upd = `UPDATE donations SET status = $2, status_changed_at = now() WHERE id = $1 AND status = ANY($3)`
 	tag, err := p.pool.Exec(ctx, upd, id, string(to), from)
 	if err != nil {
 		return false, fmt.Errorf("set status: %w", err)
