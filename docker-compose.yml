@@ -53,8 +53,11 @@ services:
     build: .
     entrypoint: ["/payment-worker"]
     environment:
+      DATABASE_URL: postgres://donation:donation-dev@postgres:5432/donation?sslmode=disable
       NATS_URL: nats://nats:4222
     depends_on:
+      postgres:
+        condition: service_healthy
       nats:
         condition: service_healthy
 
