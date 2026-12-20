@@ -32,6 +32,12 @@ type Config struct {
 	// first and does not know whether the money was taken.
 	TimeoutRate float64
 	HangFor     time.Duration
+
+	// WebhookURL receives a signed event for every new charge; empty: none.
+	WebhookURL    string
+	WebhookSecret []byte
+	// WebhookDupRate is the share of events sent twice.
+	WebhookDupRate float64
 }
 
 // ChargeRequest is what the client sends to POST /charges.
@@ -60,6 +66,8 @@ type Server struct {
 	log *slog.Logger
 	// chance returns true with probability p; tests replace it.
 	chance func(p float64) bool
+	// webhookRetry is the first pause before a webhook is sent again.
+	webhookRetry time.Duration
 
 	mu sync.Mutex
 	// Charges by idempotency key. Without a journal file (see UseFile) they
@@ -73,10 +81,11 @@ var errKeyReused = errors.New("idempotency key reused with a different request")
 
 func New(cfg Config, log *slog.Logger) *Server {
 	return &Server{
-		cfg:     cfg,
-		log:     log,
-		chance:  func(p float64) bool { return mrand.Float64() < p },
-		charges: map[string]Charge{},
+		cfg:          cfg,
+		log:          log,
+		chance:       func(p float64) bool { return mrand.Float64() < p },
+		webhookRetry: 500 * time.Millisecond,
+		charges:      map[string]Charge{},
 	}
 }
 
@@ -126,6 +135,9 @@ func (s *Server) createCharge(w http.ResponseWriter, r *http.Request) {
 		log.Info("replayed charge", "charge_id", c.ID, "status", c.Status)
 	} else {
 		log.Info("new charge", "charge_id", c.ID, "status", c.Status)
+		// Before the timeout fault: the webhook may arrive while the
+		// client still waits for (or has given up on) this answer.
+		s.notify(key, c)
 	}
 
 	if s.chance(s.cfg.TimeoutRate) {
