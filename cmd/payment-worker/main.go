@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"github.com/filimonovadm/donation-payments/internal/donation"
+	"github.com/filimonovadm/donation-payments/internal/metrics"
 	"github.com/filimonovadm/donation-payments/internal/payment"
 	"github.com/filimonovadm/donation-payments/internal/provider"
 	"github.com/filimonovadm/donation-payments/internal/queue"
@@ -45,6 +47,7 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	// Reconciliation: how often, and when a donation counts as stuck.
+	metricsAddr := getenv("METRICS_ADDR", ":9100")
 	reconcileEvery, err := duration("RECONCILE_INTERVAL", "1m")
 	if err != nil {
 		return err
@@ -93,7 +96,16 @@ func run(log *slog.Logger) error {
 	// closed only once the reconciler has stopped.
 	defer func() { <-recDone }()
 
-	log.Info("worker started")
+	// The worker has no API, so metrics get their own small HTTP server.
+	ms := &http.Server{Addr: metricsAddr, Handler: metrics.Handler(), ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		if err := ms.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			log.Error("metrics server", "err", err)
+		}
+	}()
+	defer ms.Close()
+
+	log.Info("worker started", "metrics_addr", metricsAddr)
 	// Run returns after SIGTERM, once the current batch is done.
 	// Tasks it did not get to are handed back to JetStream.
 	// 5 failures in a row open the breaker for 30 s. While it is open the

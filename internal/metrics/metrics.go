@@ -67,7 +67,7 @@ var (
 
 	QueuePending = promauto.NewGauge(prometheus.GaugeOpts{
 		Name: "queue_pending_tasks",
-		Help: "Tasks in the stream not yet delivered to a worker: the queue's lag.",
+		Help: "Tasks not done yet: waiting in the stream plus taken and not acked. The queue's lag.",
 	})
 
 	TaskRetries = promauto.NewCounter(prometheus.CounterOpts{

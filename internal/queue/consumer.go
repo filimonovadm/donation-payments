@@ -10,6 +10,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/filimonovadm/donation-payments/internal/metrics"
 )
 
 const (
@@ -85,6 +87,7 @@ func (c *Consumer) Close() { c.nc.Close() }
 func (c *Consumer) Run(ctx context.Context, handle func(context.Context, Task) error) {
 	wasPaused := false
 	for ctx.Err() == nil {
+		c.reportDepth(ctx)
 		if c.paused() {
 			if !wasPaused {
 				c.log.Warn("paused: not taking tasks")
@@ -142,6 +145,16 @@ func (c *Consumer) process(ctx context.Context, msg jetstream.Msg, handle func(c
 	}
 }
 
+// reportDepth sets queue_pending_tasks from the consumer's state on the
+// server. If the server cannot be asked, the gauge keeps its last value.
+func (c *Consumer) reportDepth(ctx context.Context) {
+	info, err := c.cons.Info(ctx)
+	if err != nil {
+		return
+	}
+	metrics.QueuePending.Set(float64(info.NumPending + uint64(info.NumAckPending)))
+}
+
 func (c *Consumer) paused() bool {
 	return c.Paused != nil && c.Paused()
 }
@@ -161,11 +174,13 @@ func (c *Consumer) retryOrGiveUp(ctx context.Context, msg jetstream.Msg, t Task,
 	log := c.log.With("idempotency_key", t.IdempotencyKey, "attempt", attempt, "err", err)
 	if attempt >= c.MaxAttempts {
 		log.Error("task failed too many times, giving up")
+		metrics.TaskGiveUps.Inc()
 		_ = msg.Term() // if this fails, the task comes back and we give up again
 		return
 	}
 	delay := retryDelay(attempt, c.RetryBase, c.RetryMax)
 	log.Warn("task failed, will retry", "retry_in", delay)
+	metrics.TaskRetries.Inc()
 	_ = msg.NakWithDelay(delay) // if this fails, ackWait redelivers it anyway
 }
 

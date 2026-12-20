@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/filimonovadm/donation-payments/internal/metrics"
 )
 
 func testConsumer(t *testing.T) *Consumer {
@@ -99,12 +102,16 @@ func TestConsumer_FailedTaskIsRedelivered(t *testing.T) {
 		t.Fatal(err)
 	}
 	providerDown := errors.New("provider is down")
+	retries := testutil.ToFloat64(metrics.TaskRetries)
 	runUntil(t, c, task, 2, func(attempt int) error {
 		if attempt == 1 {
 			return providerDown
 		}
 		return nil
 	})
+	if d := testutil.ToFloat64(metrics.TaskRetries) - retries; d != 1 {
+		t.Fatalf("task_retries_total +%v, want +1", d)
+	}
 }
 
 // A task that keeps failing is tried MaxAttempts times, then dropped.
@@ -116,7 +123,11 @@ func TestConsumer_GivesUpAfterMaxAttempts(t *testing.T) {
 		t.Fatal(err)
 	}
 	providerDown := errors.New("provider is down")
+	giveUps := testutil.ToFloat64(metrics.TaskGiveUps)
 	runUntil(t, c, task, 3, func(int) error { return providerDown })
+	if d := testutil.ToFloat64(metrics.TaskGiveUps) - giveUps; d != 1 {
+		t.Fatalf("task_give_ups_total +%v, want +1", d)
+	}
 
 	// Run again for longer than the retry delays: the task must not come back.
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -193,6 +204,10 @@ func TestConsumer_PausedTakesNoTasks(t *testing.T) {
 	time.Sleep(2 * time.Second)
 	if n := delivered(t, c) - before; n != 0 {
 		t.Fatalf("%d deliveries while paused, want 0", n)
+	}
+	// The queue's lag is visible even while nothing is taken.
+	if g := testutil.ToFloat64(metrics.QueuePending); g < 1 {
+		t.Fatalf("queue_pending_tasks %v while our task waits, want at least 1", g)
 	}
 	paused.Store(false)
 	<-done
