@@ -39,20 +39,40 @@ const cols = `id, amount_minor, currency, campaign_id, status, created_at`
 // ON CONFLICT DO NOTHING: если строка с ключом уже есть (или её прямо сейчас
 // вставляет параллельный запрос), вставка ничего не делает и не возвращает строк.
 // Тогда читаем существующую запись и сравниваем хеш запроса.
+//
+// Новый донат и его задача в outbox пишутся в одной транзакции:
+// либо сохраняются оба, либо ни один. Так донат не останется без задачи.
 func (p *Postgres) Create(ctx context.Context, key, hash string, n NewDonation) (Donation, bool, error) {
 	const insert = `
 INSERT INTO donations (idempotency_key, request_hash, amount_minor, currency, campaign_id)
 VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (idempotency_key) DO NOTHING
 RETURNING ` + cols
+	const insertOutbox = `INSERT INTO outbox (donation_id, idempotency_key) VALUES ($1, $2)`
 
-	d, err := scan(p.pool.QueryRow(ctx, insert, key, hash, n.AmountMinor, n.Currency, n.CampaignID))
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return Donation{}, false, fmt.Errorf("begin: %w", err)
+	}
+	// Rollback после Commit ничего не делает, поэтому его можно звать всегда.
+	defer tx.Rollback(ctx)
+
+	d, err := scan(tx.QueryRow(ctx, insert, key, hash, n.AmountMinor, n.Currency, n.CampaignID))
 	if err == nil {
+		if _, err := tx.Exec(ctx, insertOutbox, d.ID, key); err != nil {
+			return Donation{}, false, fmt.Errorf("insert outbox: %w", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return Donation{}, false, fmt.Errorf("commit: %w", err)
+		}
 		return d, true, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return Donation{}, false, fmt.Errorf("insert: %w", err)
 	}
+	// Ключ уже занят: в этой транзакции писать нечего, закрываем её
+	// и читаем существующую запись обычным запросом.
+	tx.Rollback(ctx)
 
 	const sel = `SELECT ` + cols + `, request_hash FROM donations WHERE idempotency_key = $1`
 	var existingHash string

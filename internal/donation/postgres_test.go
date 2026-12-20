@@ -29,6 +29,16 @@ func uniqueKey(t *testing.T) string {
 	return fmt.Sprintf("%s-%d", t.Name(), os.Getpid())
 }
 
+func countRows(t *testing.T, s *Postgres, table, key string) int {
+	t.Helper()
+	var n int
+	q := `SELECT count(*) FROM ` + table + ` WHERE idempotency_key = $1`
+	if err := s.pool.QueryRow(context.Background(), q, key).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
 func TestPostgres_ReplayReturnsSameRow(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
@@ -45,6 +55,9 @@ func TestPostgres_ReplayReturnsSameRow(t *testing.T) {
 	}
 	if a.ID != b.ID {
 		t.Fatalf("ids differ: %s vs %s", a.ID, b.ID)
+	}
+	if n := countRows(t, s, "outbox", key); n != 1 {
+		t.Fatalf("want 1 outbox row after replay, got %d", n)
 	}
 }
 
@@ -107,12 +120,37 @@ func TestPostgres_ConcurrentSameKeyCreatesOneRow(t *testing.T) {
 		t.Fatalf("want 1 distinct id, got %d: %v", len(ids), ids)
 	}
 
-	var rows int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM donations WHERE idempotency_key = $1`, key).Scan(&rows); err != nil {
+	if n := countRows(t, s, "donations", key); n != 1 {
+		t.Fatalf("want 1 row in DB, got %d", n)
+	}
+	if n := countRows(t, s, "outbox", key); n != 1 {
+		t.Fatalf("want 1 outbox row, got %d", n)
+	}
+}
+
+// Если запись в outbox не удалась, донат тоже не должен сохраниться.
+// Чтобы сломать вставку в outbox, на время теста вешаем на таблицу
+// ограничение, которое отвергает ровно этот ключ.
+func TestPostgres_OutboxFailureRollsBackDonation(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	key := uniqueKey(t)
+	n := NewDonation{AmountMinor: 700, Currency: "EUR", CampaignID: "c1"}
+
+	const constraint = "test_reject_key"
+	addSQL := fmt.Sprintf(`ALTER TABLE outbox ADD CONSTRAINT %s CHECK (idempotency_key <> '%s') NOT VALID`, constraint, key)
+	if _, err := s.pool.Exec(ctx, addSQL); err != nil {
 		t.Fatal(err)
 	}
-	if rows != 1 {
-		t.Fatalf("want 1 row in DB, got %d", rows)
+	t.Cleanup(func() {
+		s.pool.Exec(context.Background(), `ALTER TABLE outbox DROP CONSTRAINT IF EXISTS `+constraint)
+	})
+
+	if _, _, err := s.Create(ctx, key, "h", n); err == nil {
+		t.Fatal("want error from outbox insert, got nil")
+	}
+	if got := countRows(t, s, "donations", key); got != 0 {
+		t.Fatalf("donation saved without outbox row: %d rows", got)
 	}
 }
 
