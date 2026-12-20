@@ -50,7 +50,7 @@ func run(log *slog.Logger) error {
 	}
 	defer store.Close()
 
-	pub, err := queue.NewPublisher(ctx, natsURL)
+	pub, err := queue.NewPublisher(ctx, natsURL, queue.Donations)
 	if err != nil {
 		return fmt.Errorf("nats: %w", err)
 	}

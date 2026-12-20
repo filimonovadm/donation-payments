@@ -7,15 +7,24 @@ import (
 	"testing"
 )
 
+// testStream is separate from Donations, so a running payment worker
+// does not take messages from under the tests.
+var testStream = Stream{Name: "DONATIONS_TEST", Subject: "test.donations.created"}
+
 // Integration tests run against a real NATS server.
 // Without TEST_NATS_URL they are skipped.
-func testPublisher(t *testing.T) *Publisher {
+func testURL(t *testing.T) string {
 	t.Helper()
 	url := os.Getenv("TEST_NATS_URL")
 	if url == "" {
 		t.Skip("TEST_NATS_URL is not set")
 	}
-	p, err := NewPublisher(context.Background(), url)
+	return url
+}
+
+func testPublisher(t *testing.T) *Publisher {
+	t.Helper()
+	p, err := NewPublisher(context.Background(), testURL(t), testStream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +34,7 @@ func testPublisher(t *testing.T) *Publisher {
 
 func streamMsgs(t *testing.T, p *Publisher) uint64 {
 	t.Helper()
-	s, err := p.js.Stream(context.Background(), StreamName)
+	s, err := p.js.Stream(context.Background(), testStream.Name)
 	if err != nil {
 		t.Fatal(err)
 	}

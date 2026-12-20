@@ -11,10 +11,17 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-const (
-	StreamName = "DONATIONS"
-	Subject    = "donations.created"
+// Stream names a JetStream stream and the subject it stores.
+// Tests use their own stream, so they do not race with a running worker.
+type Stream struct {
+	Name    string
+	Subject string
+}
 
+// Donations is the stream the API and the payment worker use.
+var Donations = Stream{Name: "DONATIONS", Subject: "donations.created"}
+
+const (
 	// JetStream remembers message IDs for this long and drops a message
 	// whose ID it has already seen. A duplicate that comes later than this
 	// gets through, so the worker must be idempotent too (it calls the
@@ -28,37 +35,47 @@ type Task struct {
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
-type Publisher struct {
-	nc *nats.Conn
-	js jetstream.JetStream
-}
-
-// NewPublisher connects to NATS and creates the stream if it does not exist.
+// connect connects to NATS and creates the stream if it does not exist.
+// Both the API and the worker call it, so either one can start first.
 //
 // WorkQueuePolicy: a message is deleted from the stream once a worker
 // acks it, so the stream holds only tasks that are not processed yet.
-func NewPublisher(ctx context.Context, url string) (*Publisher, error) {
+func connect(ctx context.Context, url string, s Stream) (*nats.Conn, jetstream.JetStream, error) {
 	nc, err := nats.Connect(url)
 	if err != nil {
-		return nil, fmt.Errorf("connect: %w", err)
+		return nil, nil, fmt.Errorf("connect: %w", err)
 	}
 	js, err := jetstream.New(nc)
 	if err != nil {
 		nc.Close()
-		return nil, fmt.Errorf("jetstream: %w", err)
+		return nil, nil, fmt.Errorf("jetstream: %w", err)
 	}
 	_, err = js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{
-		Name:       StreamName,
-		Subjects:   []string{Subject},
+		Name:       s.Name,
+		Subjects:   []string{s.Subject},
 		Storage:    jetstream.FileStorage,
 		Retention:  jetstream.WorkQueuePolicy,
 		Duplicates: dedupWindow,
 	})
 	if err != nil {
 		nc.Close()
-		return nil, fmt.Errorf("create stream: %w", err)
+		return nil, nil, fmt.Errorf("create stream: %w", err)
 	}
-	return &Publisher{nc: nc, js: js}, nil
+	return nc, js, nil
+}
+
+type Publisher struct {
+	nc     *nats.Conn
+	js     jetstream.JetStream
+	stream Stream
+}
+
+func NewPublisher(ctx context.Context, url string, s Stream) (*Publisher, error) {
+	nc, js, err := connect(ctx, url, s)
+	if err != nil {
+		return nil, err
+	}
+	return &Publisher{nc: nc, js: js, stream: s}, nil
 }
 
 func (p *Publisher) Close() { p.nc.Close() }
@@ -72,7 +89,7 @@ func (p *Publisher) Publish(ctx context.Context, t Task) error {
 	if err != nil {
 		return fmt.Errorf("marshal task: %w", err)
 	}
-	if _, err := p.js.Publish(ctx, Subject, data, jetstream.WithMsgID(t.IdempotencyKey)); err != nil {
+	if _, err := p.js.Publish(ctx, p.stream.Subject, data, jetstream.WithMsgID(t.IdempotencyKey)); err != nil {
 		return fmt.Errorf("publish: %w", err)
 	}
 	return nil
