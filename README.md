@@ -3,7 +3,7 @@
 Payment intake backend for online fundraising. Donors give to non-profits through a widget embedded on the NPO's site,
 and the backend must accept every donation exactly once: through traffic peaks, payment provider failures and the loss of a whole availability zone.
 
-I designed this system and am building it end to end: API, data model, queueing, failure handling and the infrastructure around it.
+I designed this system and built it end to end: API, data model, queueing, failure handling, observability and load testing.
 
 ## The problem
 
@@ -18,56 +18,59 @@ Payment providers time out and send duplicate webhooks, and clients retry. Three
 
 | Risk | Decision | State |
 |---|---|---|
-| Double charge | `Idempotency-Key` on every request, enforced by a unique index and `INSERT … ON CONFLICT DO NOTHING`. Verified with 50 concurrent requests against real Postgres. | done |
-| Task lost between DB and queue | Transactional outbox: the donation and its task commit together; a relay publishes at-least-once and JetStream drops duplicates by message ID. | in progress |
-| Provider timeouts | `unknown` is a first-class status: no blind retries, the worker and reconciliation ask the provider. | planned |
-| Duplicate webhooks | HMAC signature check, idempotency by `event_id`, store first and process second. | planned |
-| Peaks, deploys, zone loss | Stateless API, the queue absorbs load, readiness drains traffic before shutdown; Kubernetes across 3 zones with PDB, HPA and topology spread. | partly done |
+| Double charge | `Idempotency-Key` on every request, enforced by a unique index and `INSERT … ON CONFLICT DO NOTHING`. The same key goes to the provider, so every hop is idempotent. | done |
+| Task lost between DB and queue | Transactional outbox: the donation and its task commit together; a relay publishes at-least-once and JetStream drops duplicates by message ID. | done |
+| Provider down or slow | Retries with exponential backoff and jitter; a circuit breaker stops calls and pauses the queue consumer while the provider is down. | done |
+| Provider timeout: charged or not? | `unknown` is a first-class status. No blind retry: the answer comes from the provider's webhook or from reconciliation. | done |
+| Duplicate or forged webhooks | HMAC-SHA256 signature with a timestamp, idempotency by `event_id`; the event is stored and applied in one transaction. | done |
+| Anything the normal path missed | Reconciliation every minute asks the provider about `unknown` and stuck `pending` donations and settles or requeues them. | done |
+| Peaks | The API only writes to Postgres; the queue absorbs the peak and workers scale out. Load-tested at 20×. | done |
+| Deploys | Readiness goes red and traffic drains before shutdown; workers hand unfinished tasks back to the queue. | done |
+| Zone loss | Kubernetes across 3 zones with PDB, HPA and topology spread. | planned |
 
-**Scope.** The payment provider, regions and zones are emulated (mock provider, Docker Compose, kind), so the whole system,
-including failure injection, runs on one machine. No real payments or card data are processed.
+**Scope.** The payment provider and the zones are emulated (a mock provider with configurable faults, Docker Compose),
+so the whole system, including failure injection, runs on one machine. No real payments or card data are processed.
+The mock provider behaves like a real one where it matters: it honours idempotency keys, keeps its charges across restarts,
+charges and then loses the answer, and sends signed webhooks late and twice.
 
 ## Architecture
 
-Target design. Green boxes and solid arrows are implemented; grey dashed ones are planned.
+Green boxes and solid arrows are implemented; grey dashed ones are planned.
 
 ```mermaid
 flowchart LR
     donor(["Donor<br/>widget on an NPO site"])
 
     subgraph edge ["Edge"]
-        cdn["CDN<br/>widget JS, static"]
         lb["Global LB / GeoDNS<br/>health checks"]
     end
 
-    subgraph region ["Region · Kubernetes · 3 zones"]
-        api["donation-api<br/>Idempotency-Key"]
-        db[("Postgres<br/>unique index on key")]
-        q[["NATS JetStream<br/>job queue"]]
-        worker["payment-worker<br/>retries · circuit breaker"]
-        wh["webhook endpoint<br/>HMAC · event_id"]
-        rec["reconciliation<br/>every N minutes"]
+    subgraph region ["Region · Docker Compose now, Kubernetes across 3 zones planned"]
+        api["donation-api<br/>Idempotency-Key<br/>outbox relay"]
+        db[("Postgres<br/>donations · outbox<br/>provider_events")]
+        q[["NATS JetStream<br/>work queue, dedup"]]
+        worker["payment-worker<br/>retries · circuit breaker<br/>reconciliation"]
+        wh["POST /webhooks/provider<br/>HMAC · event_id"]
     end
 
-    psp["Mock payment provider<br/>timeouts · 5xx · duplicate webhooks"]
+    psp["Mock payment provider<br/>timeouts · 5xx · late and<br/>duplicate webhooks"]
     obs["Prometheus + Grafana<br/>SLI: successful donations"]
 
-    donor -.-> cdn
+    donor --> api
     donor -.-> lb -.-> api
     api --> db
-    api -.-> q -.-> worker -.-> psp
-    worker -.-> db
-    psp -.->|webhook| wh -.-> db
-    rec -.-> psp
-    rec -.-> db
-    api -.->|metrics| obs
-    worker -.->|metrics| obs
+    api -->|relay| q --> worker --> psp
+    worker --> db
+    psp -->|webhook| wh --> db
+    worker -->|status lookup| psp
+    api -->|metrics| obs
+    worker -->|metrics| obs
 
     classDef done fill:#d3f9d8,stroke:#2b8a3e,color:#1b4332
     classDef planned fill:#f1f3f5,stroke:#868e96,stroke-dasharray:5 5,color:#495057
     classDef ext fill:#e7f5ff,stroke:#1971c2,color:#0b3d6b
-    class api,db done
-    class cdn,lb,q,worker,wh,rec,obs planned
+    class api,db,q,worker,wh,obs done
+    class lb planned
     class donor,psp ext
 ```
 
@@ -79,78 +82,183 @@ sequenceDiagram
     participant D as Donor widget
     participant A as donation-api
     participant DB as Postgres
-    participant Q as Queue
+    participant Q as JetStream
     participant W as payment-worker
     participant P as Payment provider
 
     D->>A: POST /donations + Idempotency-Key
-    A->>DB: INSERT ... ON CONFLICT DO NOTHING
-    alt new key
-        DB-->>A: row created, status pending
-        A->>Q: publish job (message id = key)
-        A-->>D: 201 Created
-    else same key, same body
-        DB-->>A: existing row
-        A-->>D: 200 OK + Idempotent-Replayed
-    else same key, different body
-        A-->>D: 422 Unprocessable Entity
-    end
-
-    Note over Q,P: planned from step 2
-    Q->>W: deliver job (at-least-once)
+    A->>DB: one transaction: donation (pending) + outbox row
+    A-->>D: 201 Created (a repeat gets 200 and the same donation)
+    A->>Q: relay publishes the task, message ID = key
+    Q->>W: deliver (at-least-once)
     W->>P: charge with the same idempotency key
-    alt provider answers
-        P-->>W: succeeded / failed
-        W->>DB: update status
-    else timeout
-        W->>DB: status unknown, no blind retry
+    alt answer in time
+        P-->>W: succeeded / declined
+        W->>DB: succeeded / failed
+    else 5xx or no connection
+        W->>Q: retry later, backoff with jitter
+    else timeout: the money may be taken
+        W->>DB: unknown, no blind retry
     end
-    P-)A: signed webhook with event_id
-    A->>DB: store event, update status idempotently
+    P-)A: signed webhook, event_id (may come late or twice)
+    A->>DB: one transaction: store event + set status
+    Note over W,P: every minute: reconciliation asks the provider about<br/>unknown and stuck pending donations
 ```
 
-## Status
+Status changes follow fixed rules (`pending → succeeded | failed | unknown`, `unknown → succeeded | failed`) and are checked
+inside the `UPDATE` itself, so the worker, a webhook and reconciliation can race without overwriting a final status.
 
-| Part | State |
+## Results
+
+### Chaos check: 1000 donations under failures
+
+[`scripts/chaos.py`](scripts/chaos.py) sends 1000 donations over a minute to a stack set up to fail, then checks the result
+against the provider's own records.
+
+| Fault injected | |
 |---|---|
-| Intake API, idempotency, health probes, graceful shutdown | done |
-| NATS JetStream, transactional outbox | in progress |
-| Payment worker, mock provider | planned |
-| Webhooks, reconciliation, chaos test | planned |
-| Metrics, dashboards, k6 load test | planned |
-| Kubernetes in kind with 3 emulated zones | planned |
+| Provider charges, then holds the answer past our timeout | 50% |
+| Provider answers 503 before charging | 10% |
+| Card declined | 5% |
+| Webhook sent twice / sent 2 s late | 30% / all |
+| Clients repeat a request with the same key | 10% |
+| Workers stopped | for 15 s, mid-run |
+| Postgres stopped | for 10 s, mid-run |
 
-## Step 1: intake API with idempotency
+| Check | Result |
+|---|---|
+| Every idempotency key is exactly one donation; repeats got the same donation | pass |
+| No donation left `pending` or `unknown`; outbox empty | pass |
+| Every `succeeded` donation has a succeeded charge at the provider | pass |
+| No `failed` donation was charged; no charge without a donation | pass |
 
-- `POST /donations` requires an `Idempotency-Key` header.
-  - first request: `201 Created`
-  - same key and same body: `200 OK` with the original donation and `Idempotent-Replayed: true`
-  - same key and different body: `422`
-- `GET /donations/{id}`
-- `GET /healthz` (liveness), `GET /readyz` (readiness; `503` while shutting down or when the database is unreachable)
-- Graceful shutdown on `SIGTERM`: readiness goes red first, then in-flight requests finish.
+Numbers from one run: 947 succeeded and 53 failed; 888 client retries while Postgres was down, all answered with the original donation;
+1,298 webhooks delivered, 298 duplicates dropped by `event_id`, 40 answered `500` while the database was down and delivered again;
+everything settled within 8 minutes.
 
-Double-charge protection is a unique index on `idempotency_key` plus `INSERT ... ON CONFLICT DO NOTHING`
-(see `migrations/001_init.sql` and `internal/donation/postgres.go`).
+The check was itself tested on a broken worker (one that treats a timeout as a decline). At first it passed, because the webhook
+always arrived before the worker's timeout; delaying webhooks made it fail as it should.
+It also found a design flaw: a worker with an open circuit breaker kept taking tasks and failing them, which burned retry attempts.
+Pausing the consumer while the breaker is open cut retries from 8,086 to 361 in the same scenario.
+
+![Grafana during a chaos run](docs/images/grafana-chaos.png)
+
+*A shorter run (300 donations, same faults). The 5xx spike is Postgres being down; breakers open and close per worker;
+webhooks and the worker share the settling; the queue empties in about four minutes.*
+
+### Load: a 20× peak
+
+[`load/donations.js`](load/donations.js) (k6): 5 requests/s, then 100 requests/s for a minute; 10% of requests are repeated with the same key.
+
+| | 1 worker | 4 workers |
+|---|---|---|
+| Requests | 10,395 | 10,395 |
+| p95 of `POST /donations` | 3.8 ms | 3.2 ms |
+| Failed requests / replay mismatches | 0 / 0 | 0 / 0 |
+| Tasks waiting when the peak ended | 6,889 | ~1,000 |
+| Time to drain the queue after the peak | ~6.5 min | ~20 s |
+
+The API takes the peak at a steady few milliseconds because it only writes the donation and its outbox row;
+the peak turns into a queue, not into errors. The worker is the bottleneck (about 18 donations/s per replica with a 50 ms provider)
+and scales out with no code change. In Kubernetes it should scale on queue lag, not CPU: it spends its time waiting for the provider.
+All numbers come from one laptop and a mock provider: they show where the limits are and how the system scales, not production capacity.
+
+![Grafana during the load test](docs/images/grafana-load.png)
+
+*The 20× peak with one worker: requests jump to ~110/s while API p95 stays at a few milliseconds; the queue grows to ~7,000
+and the worker drains it at a steady ~18/s. No 5xx, no retries.*
+
+## Observability
+
+Prometheus scrapes the API and every worker replica; Grafana comes up with a provisioned dashboard.
+
+- **SLI:** the share of donations that succeeded, from `donation_status_changes_total{status, source}`, not from CPU or HTTP codes.
+  `source` shows what settled each donation: the worker, a webhook or reconciliation.
+- **Waiting work:** queue lag (`queue_pending_tasks`) and `outbox_backlog`.
+- **Provider:** calls by result (`succeeded`, `declined`, `timeout`, `error`, `breaker_open`), latency, circuit breaker state per worker.
+- **API:** requests, 5xx share and p95 by route pattern (`GET /donations/{id}`, never the raw path).
+- Retries, give-ups, reconciliation requeues, webhooks by result.
 
 ## Run
 
 ```bash
-docker compose up --build
+docker compose up -d --build
 curl -i -X POST localhost:8080/donations \
-  -H 'Idempotency-Key: demo-1' -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: donation-1' -H 'Content-Type: application/json' \
   -d '{"amount_minor":2500,"currency":"USD","campaign_id":"giving-tuesday"}'
 ```
 
-Send the same command twice: the second answer is `200` with the same `id`.
+Send the same command twice: the second answer is `200` with the same `id`. Then `GET localhost:8080/donations/<id>` shows it `succeeded`.
+
+| Service | Address |
+|---|---|
+| API | http://localhost:8080 |
+| Grafana (dashboard "Donations", no login to view) | http://localhost:3000 |
+| Prometheus | http://localhost:9090 |
+| Mock provider | http://localhost:8091 (`GET /charges` lists every charge) |
+| NATS monitoring | http://localhost:8222 |
+
+Faults are set through environment variables, for example:
+
+```bash
+MOCK_TIMEOUT_RATE=0.5 MOCK_WEBHOOK_DUP_RATE=0.3 docker compose up -d   # a provider that loses half its answers
+docker compose up -d --scale worker=4                                  # more workers
+python3 scripts/chaos.py                                                # the full chaos check (~8 min)
+docker compose --profile load run --rm k6                               # the load test (~3 min)
+```
+
+Every setting is listed in [`.env.example`](.env.example).
 
 ## Test
 
 ```bash
-go test ./...                       # unit tests, no database needed
-docker compose up -d postgres
-TEST_DATABASE_URL='postgres://donation:donation-dev@localhost:5433/donation?sslmode=disable' go test ./... -race -count=1
+go test ./...                       # unit tests, no infrastructure needed
+docker compose up -d postgres nats
+TEST_DATABASE_URL='postgres://donation:donation-dev@localhost:5433/donation?sslmode=disable' \
+TEST_NATS_URL=nats://localhost:4222 \
+  go test ./... -race -count=1      # plus integration tests against real Postgres and NATS
 ```
 
-Migrations are applied by the Postgres container on first start only (`docker-entrypoint-initdb.d`).
-To re-apply after a change: `docker compose down -v`.
+Integration tests run in their own database (`donation_test`, recreated with all migrations on every run) and their own stream,
+so they can run next to the live stack. The key tests were checked against deliberately broken code: remove the protection,
+the test fails.
+
+## Trade-offs
+
+- **Exactly-once is built, not given.** Delivery is at-least-once at every hop; duplicates are absorbed by the unique index,
+  JetStream's 2-minute dedup window, the provider's idempotency key and the webhook `event_id`.
+- **`unknown` waits instead of retrying.** A retry with the same key would be safe at a well-behaved provider, but the rule here is
+  to ask, not guess. Reconciliation waits 5 minutes before asking, so a charge still in progress is not read as "no charge".
+- **The relay lives inside the API.** Less to deploy and it scales with the API; `FOR UPDATE SKIP LOCKED` keeps replicas apart.
+  Under heavy load it shares CPU with request handling.
+- **The circuit breaker is per worker replica.** A shared breaker would need Redis or a service mesh (outlier detection).
+  "5 failures in a row" is crude: with 50% timeouts it opens often; a failure-rate window would be smoother.
+- **Migrations run on the first start of an empty volume.** On an existing volume new files in `migrations/` are applied by hand
+  (`docker compose exec -T postgres psql -U donation -d donation < migrations/00N_*.sql`). A real deployment needs a migration tool.
+- **Local defaults.** The database password and the webhook secret in `docker-compose.yml` are local defaults for the stack;
+  real values belong in a secret store.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `cmd/donation-api` | HTTP API, outbox relay, graceful shutdown |
+| `cmd/payment-worker` | queue consumer, payment processor, reconciliation loop, `/metrics` on :9100 |
+| `cmd/mock-provider` | the fake payment provider |
+| `internal/api` | handlers, validation, webhook endpoint |
+| `internal/donation` | donation types, Postgres store (idempotent create, outbox, status rules, events) |
+| `internal/queue` | JetStream stream, publisher, consumer with backoff and pause |
+| `internal/payment` | processor, circuit breaker, reconciler |
+| `internal/provider` | HTTP client for the provider |
+| `internal/mockprovider` | mock provider: idempotency, faults, journal file, webhooks |
+| `internal/webhook` | HMAC signing and verification, event format |
+| `internal/metrics` | all Prometheus metrics and the HTTP middleware |
+| `migrations` | SQL schema |
+| `scripts/chaos.py` | chaos check |
+| `load/donations.js` | k6 load test |
+| `deploy` | Prometheus config, Grafana provisioning and dashboard |
+
+## Next
+
+- Kubernetes in kind with three labelled zones: PDB, HPA on queue lag, topology spread, a zone drained under load.
+- Two regions behind a health-checked load balancer, with failover.
