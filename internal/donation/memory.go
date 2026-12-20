@@ -13,6 +13,7 @@ type Memory struct {
 	mu     sync.Mutex
 	byKey  map[string]memEntry
 	byID   map[string]Donation
+	events map[string]bool
 	PingFn func() error
 }
 
@@ -22,7 +23,7 @@ type memEntry struct {
 }
 
 func NewMemory() *Memory {
-	return &Memory{byKey: map[string]memEntry{}, byID: map[string]Donation{}}
+	return &Memory{byKey: map[string]memEntry{}, byID: map[string]Donation{}, events: map[string]bool{}}
 }
 
 func (m *Memory) Create(_ context.Context, key, hash string, n Input) (Donation, bool, error) {
@@ -56,6 +57,32 @@ func (m *Memory) Get(_ context.Context, id string) (Donation, error) {
 		return Donation{}, ErrNotFound
 	}
 	return d, nil
+}
+
+func (m *Memory) ApplyEvent(_ context.Context, ev ProviderEvent) (bool, error) {
+	from, ok := allowedFrom[ev.Status]
+	if !ok || ev.Status == StatusUnknown {
+		return false, fmt.Errorf("apply event: %q is not a final status", ev.Status)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.events[ev.ID] {
+		return true, nil
+	}
+	m.events[ev.ID] = true
+	e, ok := m.byKey[ev.IdempotencyKey]
+	if !ok {
+		return false, nil
+	}
+	d := m.byID[e.id]
+	for _, f := range from {
+		if string(d.Status) == f {
+			d.Status = ev.Status
+			m.byID[e.id] = d
+			break
+		}
+	}
+	return false, nil
 }
 
 func (m *Memory) Ping(context.Context) error {

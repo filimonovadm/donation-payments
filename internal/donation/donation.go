@@ -45,10 +45,26 @@ var (
 	ErrNotFound = errors.New("donation not found")
 )
 
+// ProviderEvent is a webhook event from the payment provider: the result
+// of the charge made under IdempotencyKey.
+type ProviderEvent struct {
+	// ID is the provider's event_id. The same event may arrive again.
+	ID             string
+	IdempotencyKey string
+	// Status is the result it reports: StatusSucceeded or StatusFailed.
+	Status Status
+	// Payload is the raw request body, kept as received.
+	Payload []byte
+}
+
 type Store interface {
 	// Create создаёт донат. Если ключ уже встречался с тем же запросом,
 	// возвращает ранее созданный донат и created=false.
 	Create(ctx context.Context, key, requestHash string, n Input) (d Donation, created bool, err error)
 	Get(ctx context.Context, id string) (Donation, error)
 	Ping(ctx context.Context) error
+	// ApplyEvent stores a provider event and moves the donation to its
+	// status, if the status allows it. duplicate is true if an event with
+	// this ID was stored before; then nothing changes.
+	ApplyEvent(ctx context.Context, ev ProviderEvent) (duplicate bool, err error)
 }

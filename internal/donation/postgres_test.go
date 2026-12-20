@@ -586,3 +586,119 @@ func TestPostgres_RequeueOnlyOldTasksOnce(t *testing.T) {
 		t.Fatal("requeued a task published 10 minutes ago")
 	}
 }
+
+func newPendingWithKey(t *testing.T, s *Postgres) (Donation, string) {
+	t.Helper()
+	key := fmt.Sprintf("%s-%d", uniqueKey(t), pendingSeq.Add(1))
+	d, _, err := s.Create(context.Background(), key, "h1", Input{AmountMinor: 100, Currency: "EUR", CampaignID: "c1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d, key
+}
+
+func event(id, key string, st Status) ProviderEvent {
+	return ProviderEvent{ID: id, IdempotencyKey: key, Status: st, Payload: []byte(`{"event_id":"` + id + `"}`)}
+}
+
+func statusOf(t *testing.T, s *Postgres, id string) Status {
+	t.Helper()
+	d, err := s.Get(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d.Status
+}
+
+func TestPostgres_ApplyEventOnceAndNeverOverFinal(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	d, key := newPendingWithKey(t, s)
+	evID := "ev-" + key
+
+	if dup, err := s.ApplyEvent(ctx, event(evID, key, StatusSucceeded)); err != nil || dup {
+		t.Fatalf("first event: dup=%v err=%v", dup, err)
+	}
+	if got := statusOf(t, s, d.ID); got != StatusSucceeded {
+		t.Fatalf("status %q after event, want succeeded", got)
+	}
+	// The provider sends it again.
+	if dup, err := s.ApplyEvent(ctx, event(evID, key, StatusSucceeded)); err != nil || !dup {
+		t.Fatalf("repeated event: dup=%v err=%v, want dup", dup, err)
+	}
+	if n := countRows(t, s, "provider_events", key); n != 1 {
+		t.Fatalf("want 1 stored event, got %d", n)
+	}
+	// Another event for the same charge must not overwrite a final status.
+	if _, err := s.ApplyEvent(ctx, event(evID+"-late", key, StatusFailed)); err != nil {
+		t.Fatal(err)
+	}
+	if got := statusOf(t, s, d.ID); got != StatusSucceeded {
+		t.Fatalf("final status overwritten: %q", got)
+	}
+}
+
+// If the status change fails, the event must not stay stored: otherwise the
+// provider's retry would be taken for a duplicate and never applied.
+func TestPostgres_ApplyEventIsAtomic(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	d, key := newPendingWithKey(t, s)
+	evID := "ev-" + key
+
+	constraint := "test_block_" + fmt.Sprint(pendingSeq.Add(1))
+	block := fmt.Sprintf(`ALTER TABLE donations ADD CONSTRAINT %s CHECK (idempotency_key <> '%s' OR status = 'pending') NOT VALID`, constraint, key)
+	if _, err := s.pool.Exec(ctx, block); err != nil {
+		t.Fatal(err)
+	}
+	unblock := func() {
+		_, _ = s.pool.Exec(context.Background(), `ALTER TABLE donations DROP CONSTRAINT IF EXISTS `+constraint)
+	}
+	t.Cleanup(unblock)
+
+	if _, err := s.ApplyEvent(ctx, event(evID, key, StatusSucceeded)); err == nil {
+		t.Fatal("want an error while the status change is blocked")
+	}
+	if n := countRows(t, s, "provider_events", key); n != 0 {
+		t.Fatalf("event stored although it was not applied (%d rows)", n)
+	}
+
+	unblock()
+	if dup, err := s.ApplyEvent(ctx, event(evID, key, StatusSucceeded)); err != nil || dup {
+		t.Fatalf("retried event: dup=%v err=%v, want applied", dup, err)
+	}
+	if got := statusOf(t, s, d.ID); got != StatusSucceeded {
+		t.Fatalf("status %q after retry, want succeeded", got)
+	}
+}
+
+func TestPostgres_ApplyEventConcurrentCopiesStoredOnce(t *testing.T) {
+	s := testStore(t)
+	// Bounded, so a broken ApplyEvent that starves the pool fails, not hangs.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, key := newPendingWithKey(t, s)
+	evID := "ev-" + key
+
+	const copies = 10
+	var wg sync.WaitGroup
+	var fresh atomic.Int32
+	for range copies {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			dup, err := s.ApplyEvent(ctx, event(evID, key, StatusSucceeded))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if !dup {
+				fresh.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := fresh.Load(); n != 1 {
+		t.Fatalf("%d copies were applied, want exactly 1", n)
+	}
+}
