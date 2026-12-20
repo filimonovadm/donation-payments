@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -148,5 +149,94 @@ func TestRetryDelay(t *testing.T) {
 				t.Fatalf("attempt %d: delay %v, want between %v and %v", tc.attempt, got, tc.full/2, tc.full)
 			}
 		}
+	}
+}
+
+// delivered is how many messages the server has handed to our consumer.
+func delivered(t *testing.T, c *Consumer) uint64 {
+	t.Helper()
+	info, err := c.cons.Info(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Delivered.Consumer
+}
+
+// While paused, the consumer takes nothing: tasks wait in the stream and
+// spend no attempts. When the pause ends, they are handled.
+func TestConsumer_PausedTakesNoTasks(t *testing.T) {
+	p, c := testPublisher(t), testConsumer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	task := testTask(t)
+	if err := p.Publish(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	var paused atomic.Bool
+	paused.Store(true)
+	c.Paused = paused.Load
+	before := delivered(t, c)
+
+	var calls atomic.Int32
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.Run(ctx, func(_ context.Context, got Task) error {
+			if got.IdempotencyKey == task.IdempotencyKey {
+				calls.Add(1)
+				time.AfterFunc(100*time.Millisecond, cancel)
+			}
+			return nil
+		})
+	}()
+
+	time.Sleep(2 * time.Second)
+	if n := delivered(t, c) - before; n != 0 {
+		t.Fatalf("%d deliveries while paused, want 0", n)
+	}
+	paused.Store(false)
+	<-done
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("task handled %d times after the pause, want 1", n)
+	}
+}
+
+// A pause that begins in the middle of a batch: the rest of the batch is
+// not handled until the pause ends.
+func TestConsumer_PauseMidBatch(t *testing.T) {
+	p, c := testPublisher(t), testConsumer(t)
+	c.PausedRetry = 200 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	first, second := testTask(t), testTask(t)
+	for _, task := range []Task{first, second} {
+		if err := p.Publish(ctx, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var paused atomic.Bool
+	c.Paused = paused.Load
+
+	var handledWhilePaused, secondDone atomic.Bool
+	c.Run(ctx, func(_ context.Context, got Task) error {
+		switch got.IdempotencyKey {
+		case first.IdempotencyKey:
+			// Like a breaker that opens on this call; it closes a second later.
+			paused.Store(true)
+			time.AfterFunc(time.Second, func() { paused.Store(false) })
+		case second.IdempotencyKey:
+			if paused.Load() {
+				handledWhilePaused.Store(true)
+			}
+			secondDone.Store(true)
+			time.AfterFunc(100*time.Millisecond, cancel)
+		}
+		return nil
+	})
+	if handledWhilePaused.Load() {
+		t.Fatal("the second task was handled while paused")
+	}
+	if !secondDone.Load() {
+		t.Fatal("the second task was never handled after the pause")
 	}
 }

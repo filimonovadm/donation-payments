@@ -62,6 +62,17 @@ func (b *Breaker) Charge(ctx context.Context, key string, d donation.Donation) e
 	return err
 }
 
+// Open reports whether the breaker refuses calls right now. The worker
+// checks it to stop taking tasks while the provider is down, instead of
+// taking them and failing each one (which costs a retry attempt each).
+// Once the open time is over it reports false, so the next call can be
+// the half-open trial.
+func (b *Breaker) Open() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.state == stateOpen && b.now().Sub(b.openedAt) < b.openFor
+}
+
 func (b *Breaker) allow() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()

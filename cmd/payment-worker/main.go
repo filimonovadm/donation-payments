@@ -96,10 +96,14 @@ func run(log *slog.Logger) error {
 	log.Info("worker started")
 	// Run returns after SIGTERM, once the current batch is done.
 	// Tasks it did not get to are handed back to JetStream.
+	// 5 failures in a row open the breaker for 30 s. While it is open the
+	// consumer takes no tasks, so they wait in the stream without spending
+	// retry attempts.
+	breaker := payment.NewBreaker(client, 5, 30*time.Second, log)
+	c.Paused = breaker.Open
 	p := &payment.Processor{
-		Store: store,
-		// 5 failures in a row open the breaker for 30 s.
-		Provider:      payment.NewBreaker(client, 5, 30*time.Second, log),
+		Store:         store,
+		Provider:      breaker,
 		Log:           log,
 		ChargeTimeout: chargeTimeout,
 	}

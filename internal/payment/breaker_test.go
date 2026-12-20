@@ -169,3 +169,28 @@ func TestBreaker_CancelDoesNotCount(t *testing.T) {
 		t.Fatal("breaker opened on cancellations")
 	}
 }
+
+func TestBreaker_OpenReportsTheOpenTimeOnly(t *testing.T) {
+	p := &scriptProvider{results: []error{errDown, errDown, errDown, nil}}
+	b, clock := newTestBreaker(p)
+	if b.Open() {
+		t.Fatal("a new breaker reports open")
+	}
+	for range 3 {
+		_ = charge(b)
+	}
+	if !b.Open() {
+		t.Fatal("breaker not open after the threshold")
+	}
+	// After the open time the worker must take a task again: it is the trial call.
+	clock.advance(time.Minute)
+	if b.Open() {
+		t.Fatal("still open after the open time: the worker would never send the trial call")
+	}
+	if err := charge(b); err != nil {
+		t.Fatalf("trial call: %v", err)
+	}
+	if b.Open() {
+		t.Fatal("open after a successful trial")
+	}
+}

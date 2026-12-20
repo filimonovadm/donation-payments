@@ -37,6 +37,14 @@ type Consumer struct {
 	RetryBase   time.Duration
 	RetryMax    time.Duration
 	MaxAttempts int
+
+	// Paused, if set, is asked before taking tasks. While it is true the
+	// consumer takes nothing: tasks wait in the stream and spend no
+	// attempts (backpressure). The worker passes its circuit breaker here.
+	Paused func() bool
+	// PausedRetry is the delay for a task already taken when the pause
+	// began: it goes back with this short fixed delay, not the backoff.
+	PausedRetry time.Duration
 }
 
 func NewConsumer(ctx context.Context, url string, s Stream, log *slog.Logger) (*Consumer, error) {
@@ -61,6 +69,7 @@ func NewConsumer(ctx context.Context, url string, s Stream, log *slog.Logger) (*
 		RetryBase:   time.Second,
 		RetryMax:    5 * time.Minute,
 		MaxAttempts: 15,
+		PausedRetry: 5 * time.Second,
 	}, nil
 }
 
@@ -74,7 +83,20 @@ func (c *Consumer) Close() { c.nc.Close() }
 //   - the message is not a valid Task: Term. It can never succeed, so
 //     redelivering it would only block the queue.
 func (c *Consumer) Run(ctx context.Context, handle func(context.Context, Task) error) {
+	wasPaused := false
 	for ctx.Err() == nil {
+		if c.paused() {
+			if !wasPaused {
+				c.log.Warn("paused: not taking tasks")
+				wasPaused = true
+			}
+			sleep(ctx, time.Second)
+			continue
+		}
+		if wasPaused {
+			c.log.Info("resumed taking tasks")
+			wasPaused = false
+		}
 		batch, err := c.cons.Fetch(fetchBatch, jetstream.FetchMaxWait(fetchMaxWait))
 		if err != nil {
 			// NATS is unreachable: wait a little and try again.
@@ -97,6 +119,12 @@ func (c *Consumer) process(ctx context.Context, msg jetstream.Msg, handle func(c
 		_ = msg.Nak() // if this fails, ackWait redelivers it anyway
 		return
 	}
+	if c.paused() {
+		// The pause began in the middle of this batch: hand the task back
+		// untried, with a short fixed delay instead of a growing backoff.
+		_ = msg.NakWithDelay(c.PausedRetry)
+		return
+	}
 	var t Task
 	if err := json.Unmarshal(msg.Data(), &t); err != nil || t.DonationID == "" || t.IdempotencyKey == "" {
 		c.log.Error("bad task, dropping", "data", string(msg.Data()), "err", err)
@@ -112,6 +140,10 @@ func (c *Consumer) process(ctx context.Context, msg jetstream.Msg, handle func(c
 	if err := msg.Ack(); err != nil {
 		c.log.Warn("ack failed", "idempotency_key", t.IdempotencyKey, "err", err)
 	}
+}
+
+func (c *Consumer) paused() bool {
+	return c.Paused != nil && c.Paused()
 }
 
 func (c *Consumer) retryOrGiveUp(ctx context.Context, msg jetstream.Msg, t Task, err error) {
