@@ -58,36 +58,38 @@ RETURNING ` + cols
 	defer tx.Rollback(ctx)
 
 	d, err := scan(tx.QueryRow(ctx, insert, key, hash, n.AmountMinor, n.Currency, n.CampaignID))
-	if err == nil {
-		if _, err := tx.Exec(ctx, insertOutbox, d.ID, key); err != nil {
-			return Donation{}, false, fmt.Errorf("insert outbox: %w", err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return Donation{}, false, fmt.Errorf("commit: %w", err)
-		}
-		return d, true, nil
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Ключ уже занят: в этой транзакции писать нечего. Закрываем её сразу,
+		// чтобы не держать два соединения, и читаем существующую запись.
+		tx.Rollback(ctx)
+		existing, err := p.findByKey(ctx, key, hash)
+		return existing, false, err
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	if err != nil {
 		return Donation{}, false, fmt.Errorf("insert: %w", err)
 	}
-	// Ключ уже занят: в этой транзакции писать нечего, закрываем её
-	// и читаем существующую запись обычным запросом.
-	tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, insertOutbox, d.ID, key); err != nil {
+		return Donation{}, false, fmt.Errorf("insert outbox: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Donation{}, false, fmt.Errorf("commit: %w", err)
+	}
+	return d, true, nil
+}
 
+// findByKey возвращает донат, ранее созданный с этим ключом. Если тот запрос
+// был с другим телом, это не повтор, а попытка оплатить другое: ErrKeyReuse.
+func (p *Postgres) findByKey(ctx context.Context, key, hash string) (Donation, error) {
 	const sel = `SELECT ` + cols + `, request_hash FROM donations WHERE idempotency_key = $1`
 	var existingHash string
-	row := p.pool.QueryRow(ctx, sel, key)
-	var s Donation
-	var status string
-	var cur string
-	if err := row.Scan(&s.ID, &s.AmountMinor, &cur, &s.CampaignID, &status, &s.CreatedAt, &existingHash); err != nil {
-		return Donation{}, false, fmt.Errorf("select existing: %w", err)
+	d, err := scan(p.pool.QueryRow(ctx, sel, key), &existingHash)
+	if err != nil {
+		return Donation{}, fmt.Errorf("select existing: %w", err)
 	}
-	s.Currency, s.Status = cur, Status(status)
 	if existingHash != hash {
-		return Donation{}, false, ErrKeyReuse
+		return Donation{}, ErrKeyReuse
 	}
-	return s, false, nil
+	return d, nil
 }
 
 func (p *Postgres) Get(ctx context.Context, id string) (Donation, error) {
@@ -105,10 +107,13 @@ func (p *Postgres) Get(ctx context.Context, id string) (Donation, error) {
 	return d, nil
 }
 
-func scan(row pgx.Row) (Donation, error) {
+// scan reads the columns listed in cols. Columns selected after them
+// go into extra, in order.
+func scan(row pgx.Row, extra ...any) (Donation, error) {
 	var d Donation
 	var status string
-	err := row.Scan(&d.ID, &d.AmountMinor, &d.Currency, &d.CampaignID, &status, &d.CreatedAt)
+	dest := []any{&d.ID, &d.AmountMinor, &d.Currency, &d.CampaignID, &status, &d.CreatedAt}
+	err := row.Scan(append(dest, extra...)...)
 	d.Status = Status(status)
 	return d, err
 }
