@@ -15,12 +15,15 @@ import (
 	"time"
 
 	"github.com/filimonovadm/donation-payments/internal/donation"
+	"github.com/filimonovadm/donation-payments/internal/webhook"
 )
 
 const (
 	maxBodyBytes   = 1 << 20
 	maxKeyLen      = 255
 	maxAmountMinor = 100_000_000
+	// A webhook signed longer ago than this is refused (replay protection).
+	webhookTolerance = 5 * time.Minute
 )
 
 var (
@@ -29,13 +32,16 @@ var (
 )
 
 type Server struct {
-	store        donation.Store
-	log          *slog.Logger
-	shuttingDown atomic.Bool
+	store         donation.Store
+	log           *slog.Logger
+	webhookSecret []byte
+	shuttingDown  atomic.Bool
 }
 
-func New(store donation.Store, log *slog.Logger) *Server {
-	return &Server{store: store, log: log}
+// New returns the API. webhookSecret is shared with the payment provider;
+// with an empty one every webhook is refused.
+func New(store donation.Store, log *slog.Logger, webhookSecret []byte) *Server {
+	return &Server{store: store, log: log, webhookSecret: webhookSecret}
 }
 
 // SetShuttingDown переводит /readyz в 503: балансировщик перестаёт слать новые запросы,
@@ -48,6 +54,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /readyz", s.readyz)
 	mux.HandleFunc("POST /donations", s.createDonation)
 	mux.HandleFunc("GET /donations/{id}", s.getDonation)
+	mux.HandleFunc("POST /webhooks/provider", s.providerWebhook)
 	return mux
 }
 
@@ -164,4 +171,58 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// providerWebhook takes a charge result from the provider.
+//
+//   - bad or old signature: 401, nothing stored;
+//   - new event: stored and applied in one transaction, 200;
+//   - repeated event: 200, nothing changes;
+//   - storage error: 500, so the provider sends the event again.
+func (s *Server) providerWebhook(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "cannot read body")
+		return
+	}
+	// Check the signature before anything else reads the body.
+	if err := webhook.Verify(s.webhookSecret, r.Header.Get(webhook.Header), body, time.Now(), webhookTolerance); err != nil {
+		s.log.Warn("webhook rejected", "err", err)
+		writeError(w, http.StatusUnauthorized, "invalid signature")
+		return
+	}
+	var ev webhook.Event
+	if err := json.Unmarshal(body, &ev); err != nil || ev.ID == "" || ev.IdempotencyKey == "" {
+		writeError(w, http.StatusBadRequest, "invalid event")
+		return
+	}
+	log := s.log.With("event_id", ev.ID, "type", ev.Type, "idempotency_key", ev.IdempotencyKey)
+
+	var status donation.Status
+	switch ev.Type {
+	case webhook.TypeChargeSucceeded:
+		status = donation.StatusSucceeded
+	case webhook.TypeChargeDeclined:
+		status = donation.StatusFailed
+	default:
+		// Providers add event types over time; one we do not know is not an error.
+		log.Info("webhook ignored: unknown type")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	dup, err := s.store.ApplyEvent(r.Context(), donation.ProviderEvent{
+		ID: ev.ID, IdempotencyKey: ev.IdempotencyKey, Status: status, Payload: body,
+	})
+	if err != nil {
+		log.Error("apply webhook", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if dup {
+		log.Info("webhook duplicate ignored")
+	} else {
+		log.Info("webhook applied")
+	}
+	w.WriteHeader(http.StatusOK)
 }

@@ -15,6 +15,8 @@ type Memory struct {
 	byID   map[string]Donation
 	events map[string]bool
 	PingFn func() error
+	// ApplyErr, if set, is returned by ApplyEvent (a broken database).
+	ApplyErr error
 }
 
 type memEntry struct {
@@ -63,6 +65,9 @@ func (m *Memory) ApplyEvent(_ context.Context, ev ProviderEvent) (bool, error) {
 	from, ok := allowedFrom[ev.Status]
 	if !ok || ev.Status == StatusUnknown {
 		return false, fmt.Errorf("apply event: %q is not a final status", ev.Status)
+	}
+	if m.ApplyErr != nil {
+		return false, m.ApplyErr
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

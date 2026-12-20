@@ -40,6 +40,8 @@ services:
     environment:
       DATABASE_URL: postgres://donation:donation-dev@postgres:5432/donation?sslmode=disable
       NATS_URL: nats://nats:4222
+      # Local-only secret shared with the mock provider; set your own in .env.
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret}
       ADDR: ":8080"
     ports:
       - "8080:8080"

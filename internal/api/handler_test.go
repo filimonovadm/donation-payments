@@ -16,7 +16,7 @@ import (
 func newTestServer(t *testing.T) (*Server, http.Handler, *donation.Memory) {
 	t.Helper()
 	store := donation.NewMemory()
-	s := New(store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := New(store, slog.New(slog.NewTextHandler(io.Discard, nil)), webhookSecret)
 	return s, s.Routes(), store
 }
 

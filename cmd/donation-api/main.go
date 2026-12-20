@@ -29,6 +29,11 @@ func run(log *slog.Logger) error {
 	if dsn == "" {
 		return errors.New("DATABASE_URL is required")
 	}
+	// Shared with the payment provider; it signs every webhook with it.
+	webhookSecret := os.Getenv("WEBHOOK_SECRET")
+	if webhookSecret == "" {
+		return errors.New("WEBHOOK_SECRET is required")
+	}
 	natsURL := os.Getenv("NATS_URL")
 	if natsURL == "" {
 		return errors.New("NATS_URL is required")
@@ -70,7 +75,7 @@ func run(log *slog.Logger) error {
 		<-relayDone
 	}()
 
-	srv := api.New(store, log)
+	srv := api.New(store, log, []byte(webhookSecret))
 	hs := &http.Server{
 		Addr:              addr,
 		Handler:           srv.Routes(),
