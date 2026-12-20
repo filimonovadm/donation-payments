@@ -4,21 +4,93 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
+
+// testDBName is the database the integration tests run in. It is created
+// from scratch on every run, so tests never touch the database of a running
+// stack (whose outbox relay would take rows from under them) and never see
+// rows left by earlier runs.
+const testDBName = "donation_test"
+
+// testDSN points at testDBName; empty means integration tests are skipped.
+var testDSN string
+
+func TestMain(m *testing.M) {
+	// TEST_DATABASE_URL is any database on the server; the user must be
+	// allowed to create databases.
+	if serverDSN := os.Getenv("TEST_DATABASE_URL"); serverDSN != "" {
+		dsn, err := createTestDB(context.Background(), serverDSN)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "create test database:", err)
+			os.Exit(1)
+		}
+		testDSN = dsn
+	}
+	os.Exit(m.Run())
+}
+
+// createTestDB drops and recreates testDBName, applies migrations/*.sql in
+// file order and returns a connection string for it.
+func createTestDB(ctx context.Context, serverDSN string) (string, error) {
+	conn, err := pgx.Connect(ctx, serverDSN)
+	if err != nil {
+		return "", fmt.Errorf("connect: %w", err)
+	}
+	defer conn.Close(ctx)
+	// WITH (FORCE) closes connections left by a crashed earlier run.
+	if _, err := conn.Exec(ctx, `DROP DATABASE IF EXISTS `+testDBName+` WITH (FORCE)`); err != nil {
+		return "", fmt.Errorf("drop: %w", err)
+	}
+	if _, err := conn.Exec(ctx, `CREATE DATABASE `+testDBName); err != nil {
+		return "", fmt.Errorf("create: %w", err)
+	}
+
+	u, err := url.Parse(serverDSN)
+	if err != nil {
+		return "", fmt.Errorf("parse TEST_DATABASE_URL: %w", err)
+	}
+	u.Path = "/" + testDBName
+	dsn := u.String()
+
+	db, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return "", fmt.Errorf("connect to %s: %w", testDBName, err)
+	}
+	defer db.Close(ctx)
+	files, err := filepath.Glob("../../migrations/*.sql") // Glob returns them sorted
+	if err != nil || len(files) == 0 {
+		return "", fmt.Errorf("no migrations found: %v", err)
+	}
+	for _, f := range files {
+		sql, err := os.ReadFile(f)
+		if err != nil {
+			return "", err
+		}
+		// Exec without arguments uses the simple protocol, which allows
+		// several statements in one call.
+		if _, err := db.Exec(ctx, string(sql)); err != nil {
+			return "", fmt.Errorf("apply %s: %w", filepath.Base(f), err)
+		}
+	}
+	return dsn, nil
+}
 
 // Интеграционные тесты идут против настоящего Postgres.
 // Без TEST_DATABASE_URL они пропускаются.
 func testStore(t *testing.T) *Postgres {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
+	if testDSN == "" {
 		t.Skip("TEST_DATABASE_URL is not set")
 	}
-	s, err := NewPostgres(context.Background(), dsn)
+	s, err := NewPostgres(context.Background(), testDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,8 +234,8 @@ func TestPostgres_GetInvalidIDIsNotFound(t *testing.T) {
 	}
 }
 
-// drainOutbox publishes every unpublished row (rows left by earlier test runs
-// included) and returns how many times each idempotency key was published.
+// drainOutbox publishes every unpublished row (rows of other tests in this
+// run included) and returns how many times each idempotency key was published.
 func drainOutbox(t *testing.T, s *Postgres) map[string]int {
 	t.Helper()
 	seen := map[string]int{}
