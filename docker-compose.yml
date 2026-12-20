@@ -39,11 +39,14 @@ services:
     build: .
     environment:
       DATABASE_URL: postgres://donation:donation-dev@postgres:5432/donation?sslmode=disable
+      NATS_URL: nats://nats:4222
       ADDR: ":8080"
     ports:
       - "8080:8080"
     depends_on:
       postgres:
+        condition: service_healthy
+      nats:
         condition: service_healthy
 
 volumes:

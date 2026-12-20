@@ -13,6 +13,7 @@ import (
 
 	"github.com/filimonovadm/donation-payments/internal/api"
 	"github.com/filimonovadm/donation-payments/internal/donation"
+	"github.com/filimonovadm/donation-payments/internal/queue"
 )
 
 func main() {
@@ -27,6 +28,10 @@ func run(log *slog.Logger) error {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		return errors.New("DATABASE_URL is required")
+	}
+	natsURL := os.Getenv("NATS_URL")
+	if natsURL == "" {
+		return errors.New("NATS_URL is required")
 	}
 	addr := getenv("ADDR", ":8080")
 	// Пауза между «перестал быть ready» и остановкой сервера: в Kubernetes
@@ -44,6 +49,26 @@ func run(log *slog.Logger) error {
 		return fmt.Errorf("postgres: %w", err)
 	}
 	defer store.Close()
+
+	pub, err := queue.NewPublisher(ctx, natsURL)
+	if err != nil {
+		return fmt.Errorf("nats: %w", err)
+	}
+	defer pub.Close()
+
+	// The relay gets its own context: it stops on SIGTERM and also when run
+	// returns early. Defers run in reverse order, so the relay is stopped
+	// and waited for before the publisher and the database are closed.
+	relayCtx, stopRelay := context.WithCancel(ctx)
+	relayDone := make(chan struct{})
+	go func() {
+		defer close(relayDone)
+		runRelay(relayCtx, log, store, pub)
+	}()
+	defer func() {
+		stopRelay()
+		<-relayDone
+	}()
 
 	srv := api.New(store, log)
 	hs := &http.Server{
