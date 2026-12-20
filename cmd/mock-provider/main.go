@@ -35,9 +35,19 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	srv := mockprovider.New(cfg, log)
+	// MOCK_DATA_FILE keeps charges across restarts; empty means memory only.
+	if path := os.Getenv("MOCK_DATA_FILE"); path != "" {
+		if err := srv.UseFile(path); err != nil {
+			return fmt.Errorf("data file: %w", err)
+		}
+		defer srv.Close()
+		log.Info("charges kept in file", "path", path)
+	}
+
 	hs := &http.Server{
 		Addr:              addr,
-		Handler:           mockprovider.New(cfg, log).Routes(),
+		Handler:           srv.Routes(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	errCh := make(chan error, 1)

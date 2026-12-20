@@ -76,9 +76,13 @@ services:
       MOCK_DECLINE_RATE: ${MOCK_DECLINE_RATE:-0}
       MOCK_TIMEOUT_RATE: ${MOCK_TIMEOUT_RATE:-0}
       MOCK_HANG_FOR: ${MOCK_HANG_FOR:-30s}
+      MOCK_DATA_FILE: /data/charges.jsonl
+    volumes:
+      - providerdata:/data   # charges survive a restart, like at a real provider
     ports:
       - "8091:8090"   # host 8091: 8090 is often taken on dev machines
 
 volumes:
   pgdata:
   natsdata:
+  providerdata:
