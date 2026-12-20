@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -28,9 +29,14 @@ type Consumer struct {
 	nc   *nats.Conn
 	cons jetstream.Consumer
 	log  *slog.Logger
-	// RetryDelay is how long JetStream waits before delivering a failed
-	// task again. Fixed for now; backoff comes with the retry logic.
-	RetryDelay time.Duration
+
+	// Retry policy for a task whose handler failed: the delay grows from
+	// RetryBase, doubling each attempt, up to RetryMax. After MaxAttempts
+	// deliveries the task is dropped (Term) and logged as an error; the
+	// donation stays pending until reconciliation finds it.
+	RetryBase   time.Duration
+	RetryMax    time.Duration
+	MaxAttempts int
 }
 
 func NewConsumer(ctx context.Context, url string, s Stream, log *slog.Logger) (*Consumer, error) {
@@ -47,7 +53,15 @@ func NewConsumer(ctx context.Context, url string, s Stream, log *slog.Logger) (*
 		nc.Close()
 		return nil, fmt.Errorf("create consumer: %w", err)
 	}
-	return &Consumer{nc: nc, cons: cons, log: log, RetryDelay: 5 * time.Second}, nil
+	return &Consumer{
+		nc:   nc,
+		cons: cons,
+		log:  log,
+		// 1s, 2s, 4s ... 5m: 15 attempts cover about 40 minutes of outage.
+		RetryBase:   time.Second,
+		RetryMax:    5 * time.Minute,
+		MaxAttempts: 15,
+	}, nil
 }
 
 func (c *Consumer) Close() { c.nc.Close() }
@@ -55,7 +69,8 @@ func (c *Consumer) Close() { c.nc.Close() }
 // Run fetches tasks and passes each one to handle until ctx is done.
 //
 //   - handle returns nil: Ack, the task is done and leaves the stream.
-//   - handle returns an error: Nak with RetryDelay, JetStream delivers it again later.
+//   - handle returns an error: Nak with a growing delay, JetStream delivers
+//     it again later; after MaxAttempts, Term (give up).
 //   - the message is not a valid Task: Term. It can never succeed, so
 //     redelivering it would only block the queue.
 func (c *Consumer) Run(ctx context.Context, handle func(context.Context, Task) error) {
@@ -89,8 +104,7 @@ func (c *Consumer) process(ctx context.Context, msg jetstream.Msg, handle func(c
 		return
 	}
 	if err := handle(ctx, t); err != nil {
-		c.log.Warn("task failed, will retry", "idempotency_key", t.IdempotencyKey, "err", err)
-		_ = msg.NakWithDelay(c.RetryDelay) // if this fails, ackWait redelivers it anyway
+		c.retryOrGiveUp(ctx, msg, t, err)
 		return
 	}
 	// A lost ack means the task is delivered again. That is safe only
@@ -98,6 +112,44 @@ func (c *Consumer) process(ctx context.Context, msg jetstream.Msg, handle func(c
 	if err := msg.Ack(); err != nil {
 		c.log.Warn("ack failed", "idempotency_key", t.IdempotencyKey, "err", err)
 	}
+}
+
+func (c *Consumer) retryOrGiveUp(ctx context.Context, msg jetstream.Msg, t Task, err error) {
+	if ctx.Err() != nil {
+		// Shutting down: the failure is ours, not the task's. Give it back now.
+		_ = msg.Nak()
+		return
+	}
+	// NumDelivered counts deliveries of this message, including redeliveries
+	// after a worker crash, so the limit holds across restarts.
+	attempt := 1
+	if md, mdErr := msg.Metadata(); mdErr == nil {
+		attempt = int(md.NumDelivered)
+	}
+	log := c.log.With("idempotency_key", t.IdempotencyKey, "attempt", attempt, "err", err)
+	if attempt >= c.MaxAttempts {
+		log.Error("task failed too many times, giving up")
+		_ = msg.Term() // if this fails, the task comes back and we give up again
+		return
+	}
+	delay := retryDelay(attempt, c.RetryBase, c.RetryMax)
+	log.Warn("task failed, will retry", "retry_in", delay)
+	_ = msg.NakWithDelay(delay) // if this fails, ackWait redelivers it anyway
+}
+
+// retryDelay is exponential backoff with jitter. Without jitter the delay
+// for attempt n is base·2^(n-1), capped at max. The jitter picks a random
+// value between half of that and all of it, so after an outage the failed
+// tasks do not all come back at the same moment (thundering herd).
+func retryDelay(attempt int, base, max time.Duration) time.Duration {
+	d := max
+	if attempt <= 30 { // beyond that the shift overflows; max applies anyway
+		if exp := base << (attempt - 1); exp > 0 && exp < max {
+			d = exp
+		}
+	}
+	half := d / 2
+	return half + rand.N(d-half+1)
 }
 
 func sleep(ctx context.Context, d time.Duration) {

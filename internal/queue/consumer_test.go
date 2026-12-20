@@ -20,7 +20,8 @@ func testConsumer(t *testing.T) *Consumer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.RetryDelay = 100 * time.Millisecond
+	c.RetryBase = 50 * time.Millisecond
+	c.RetryMax = 200 * time.Millisecond
 	t.Cleanup(c.Close)
 	return c
 }
@@ -33,7 +34,8 @@ func testTask(t *testing.T) Task {
 }
 
 // runUntil runs the consumer until handle has been called for our task
-// `calls` times, or fails after a timeout. Tasks left by other tests are acked.
+// `calls` times (and fails if it is called more often), or fails after a
+// timeout. Tasks left by other tests are acked.
 func runUntil(t *testing.T, c *Consumer, task Task, calls int, handle func(attempt int) error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -44,11 +46,13 @@ func runUntil(t *testing.T, c *Consumer, task Task, calls int, handle func(attem
 			return nil
 		}
 		attempt++
-		err := handle(attempt)
 		if attempt == calls {
-			cancel()
+			// Stop a little later, not right now: the consumer must first
+			// act on this result (ack, nak or term) as in normal operation.
+			// Cancelling now would look like a shutdown.
+			time.AfterFunc(100*time.Millisecond, cancel)
 		}
-		return err
+		return handle(attempt)
 	})
 	if attempt != calls {
 		t.Fatalf("want %d calls for our task, got %d", calls, attempt)
@@ -100,4 +104,49 @@ func TestConsumer_FailedTaskIsRedelivered(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// A task that keeps failing is tried MaxAttempts times, then dropped.
+func TestConsumer_GivesUpAfterMaxAttempts(t *testing.T) {
+	p, c := testPublisher(t), testConsumer(t)
+	c.MaxAttempts = 3
+	task := testTask(t)
+	if err := p.Publish(context.Background(), task); err != nil {
+		t.Fatal(err)
+	}
+	providerDown := errors.New("provider is down")
+	runUntil(t, c, task, 3, func(int) error { return providerDown })
+
+	// Run again for longer than the retry delays: the task must not come back.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	c.Run(ctx, func(_ context.Context, got Task) error {
+		if got.IdempotencyKey == task.IdempotencyKey {
+			t.Error("task delivered after MaxAttempts")
+		}
+		return nil
+	})
+}
+
+func TestRetryDelay(t *testing.T) {
+	base, max := time.Second, 5*time.Minute
+	cases := []struct {
+		attempt int
+		full    time.Duration // delay without jitter
+	}{
+		{1, time.Second},
+		{2, 2 * time.Second},
+		{3, 4 * time.Second},
+		{9, 256 * time.Second},
+		{10, max}, // 512s is over the cap
+		{40, max}, // the shift would overflow
+	}
+	for _, tc := range cases {
+		for range 100 { // jitter is random: check the bounds many times
+			got := retryDelay(tc.attempt, base, max)
+			if got < tc.full/2 || got > tc.full {
+				t.Fatalf("attempt %d: delay %v, want between %v and %v", tc.attempt, got, tc.full/2, tc.full)
+			}
+		}
+	}
 }
