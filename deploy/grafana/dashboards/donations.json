@@ -212,7 +212,8 @@
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit",
-          "min": 0
+          "min": 0,
+          "max": 1
         },
         "overrides": []
       },
@@ -532,7 +533,7 @@
             "uid": "prometheus"
           },
           "expr": "sum(rate(donation_status_changes_total{status=~\"succeeded|failed\", source!=\"worker\"}[1m]))",
-          "legendFormat": "settled later (webhook, reconciliation)"
+          "legendFormat": "settled by webhook or reconciliation"
         }
       ]
     }
