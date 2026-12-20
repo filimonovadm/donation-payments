@@ -40,9 +40,23 @@ func run(log *slog.Logger) error {
 		return errors.New("PROVIDER_URL is required")
 	}
 	// Longer than this, and a charge is marked unknown.
-	chargeTimeout, err := time.ParseDuration(getenv("CHARGE_TIMEOUT", "10s"))
+	chargeTimeout, err := duration("CHARGE_TIMEOUT", "10s")
 	if err != nil {
-		return fmt.Errorf("CHARGE_TIMEOUT: %w", err)
+		return err
+	}
+	// Reconciliation: how often, and when a donation counts as stuck.
+	reconcileEvery, err := duration("RECONCILE_INTERVAL", "1m")
+	if err != nil {
+		return err
+	}
+	unknownAfter, err := duration("UNKNOWN_AFTER", "5m")
+	if err != nil {
+		return err
+	}
+	// Longer than all retries of a task (~40 min).
+	pendingAfter, err := duration("PENDING_AFTER", "1h")
+	if err != nil {
+		return err
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -60,19 +74,46 @@ func run(log *slog.Logger) error {
 	}
 	defer c.Close()
 
+	client := provider.New(providerURL)
+	rec := &payment.Reconciler{
+		Store:         store,
+		Provider:      client,
+		Log:           log,
+		UnknownAfter:  unknownAfter,
+		PendingAfter:  pendingAfter,
+		LookupTimeout: chargeTimeout,
+		Batch:         100,
+	}
+	recDone := make(chan struct{})
+	go func() {
+		defer close(recDone)
+		runReconciler(ctx, log, rec, reconcileEvery)
+	}()
+	// Deferred after store.Close, so it runs before it: the database is
+	// closed only once the reconciler has stopped.
+	defer func() { <-recDone }()
+
 	log.Info("worker started")
 	// Run returns after SIGTERM, once the current batch is done.
 	// Tasks it did not get to are handed back to JetStream.
 	p := &payment.Processor{
 		Store: store,
 		// 5 failures in a row open the breaker for 30 s.
-		Provider:      payment.NewBreaker(provider.New(providerURL), 5, 30*time.Second, log),
+		Provider:      payment.NewBreaker(client, 5, 30*time.Second, log),
 		Log:           log,
 		ChargeTimeout: chargeTimeout,
 	}
 	c.Run(ctx, p.Handle)
 	log.Info("worker stopped")
 	return nil
+}
+
+func duration(key, def string) (time.Duration, error) {
+	d, err := time.ParseDuration(getenv(key, def))
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", key, err)
+	}
+	return d, nil
 }
 
 func getenv(k, def string) string {

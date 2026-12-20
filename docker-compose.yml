@@ -57,6 +57,9 @@ services:
       NATS_URL: nats://nats:4222
       PROVIDER_URL: http://provider:8090
       CHARGE_TIMEOUT: ${CHARGE_TIMEOUT:-10s}
+      RECONCILE_INTERVAL: ${RECONCILE_INTERVAL:-1m}
+      UNKNOWN_AFTER: ${UNKNOWN_AFTER:-5m}
+      PENDING_AFTER: ${PENDING_AFTER:-1h}
     depends_on:
       postgres:
         condition: service_healthy
