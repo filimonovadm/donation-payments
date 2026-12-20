@@ -7,6 +7,7 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Интеграционные тесты идут против настоящего Postgres.
@@ -158,5 +159,130 @@ func TestPostgres_GetInvalidIDIsNotFound(t *testing.T) {
 	s := testStore(t)
 	if _, err := s.Get(context.Background(), "not-a-uuid"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("want ErrNotFound, got %v", err)
+	}
+}
+
+// drainOutbox publishes every unpublished row (rows left by earlier test runs
+// included) and returns how many times each idempotency key was published.
+func drainOutbox(t *testing.T, s *Postgres) map[string]int {
+	t.Helper()
+	seen := map[string]int{}
+	// A bounded loop: if rows are never marked published, fail instead of hanging.
+	for i := 0; i < 1000; i++ {
+		n, err := s.PublishOutbox(context.Background(), 100, func(_ context.Context, it OutboxItem) error {
+			seen[it.IdempotencyKey]++
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			return seen
+		}
+	}
+	t.Fatal("outbox never drained: rows are not marked published")
+	return nil
+}
+
+func isPublished(t *testing.T, s *Postgres, key string) bool {
+	t.Helper()
+	var ok bool
+	q := `SELECT published_at IS NOT NULL FROM outbox WHERE idempotency_key = $1`
+	if err := s.pool.QueryRow(context.Background(), q, key).Scan(&ok); err != nil {
+		t.Fatal(err)
+	}
+	return ok
+}
+
+// A published row is marked and not published again.
+func TestPostgres_OutboxPublishedOnce(t *testing.T) {
+	s := testStore(t)
+	key := uniqueKey(t)
+	if _, _, err := s.Create(context.Background(), key, "h1", NewDonation{AmountMinor: 500, Currency: "EUR", CampaignID: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := drainOutbox(t, s)[key]; got != 1 {
+		t.Fatalf("first drain: want key published once, got %d", got)
+	}
+	if !isPublished(t, s, key) {
+		t.Fatal("row is not marked published")
+	}
+	if got := drainOutbox(t, s)[key]; got != 0 {
+		t.Fatalf("second drain: want 0, got %d", got)
+	}
+}
+
+// If publishing fails, the row stays in the outbox and is retried later.
+func TestPostgres_OutboxPublishErrorKeepsRow(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	key := uniqueKey(t)
+	if _, _, err := s.Create(ctx, key, "h1", NewDonation{AmountMinor: 700, Currency: "EUR", CampaignID: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	queueDown := errors.New("queue is down")
+	_, err := s.PublishOutbox(ctx, 1000, func(_ context.Context, it OutboxItem) error {
+		if it.IdempotencyKey == key {
+			return queueDown
+		}
+		return nil
+	})
+	if !errors.Is(err, queueDown) {
+		t.Fatalf("want queueDown error, got %v", err)
+	}
+	if isPublished(t, s, key) {
+		t.Fatal("row marked published although publish failed")
+	}
+	if got := drainOutbox(t, s)[key]; got != 1 {
+		t.Fatalf("retry: want key published once, got %d", got)
+	}
+}
+
+// While one relay holds a batch, a second relay must not take the same rows.
+func TestPostgres_OutboxConcurrentRelaysSkipLockedRows(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	key := uniqueKey(t)
+	drainOutbox(t, s) // start from an empty outbox
+	if _, _, err := s.Create(ctx, key, "h1", NewDonation{AmountMinor: 900, Currency: "EUR", CampaignID: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	inside := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.PublishOutbox(ctx, 100, func(context.Context, OutboxItem) error {
+			close(inside) // first relay holds the row lock now
+			<-release
+			return nil
+		})
+		done <- err
+	}()
+	<-inside
+
+	// The second relay runs while the first one still holds the lock.
+	// Without SKIP LOCKED it would wait for the lock; the timeout turns
+	// that wait into a test failure instead of a hang.
+	ctx2, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	n, err := s.PublishOutbox(ctx2, 100, func(_ context.Context, it OutboxItem) error {
+		t.Errorf("second relay got a locked row: %s", it.IdempotencyKey)
+		return nil
+	})
+
+	// Let the first relay finish before any check: if the test failed while
+	// it still held a connection, closing the pool in cleanup would hang.
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err != nil || n != 0 {
+		t.Fatalf("second relay: n=%d err=%v", n, err)
+	}
+	if !isPublished(t, s, key) {
+		t.Fatal("row is not marked published")
 	}
 }

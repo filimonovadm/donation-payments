@@ -112,3 +112,72 @@ func scan(row pgx.Row) (Donation, error) {
 	d.Status = Status(status)
 	return d, err
 }
+
+// OutboxItem is one task waiting to be published to the queue.
+type OutboxItem struct {
+	ID             int64
+	DonationID     string
+	IdempotencyKey string
+}
+
+// PublishOutbox takes up to limit unpublished outbox rows, calls publish for
+// each one and marks it published. It returns how many rows were published.
+//
+// FOR UPDATE SKIP LOCKED: the rows stay locked until commit, and a second
+// relay (another API replica) skips them instead of waiting. So two replicas
+// do not publish the same row at the same time.
+//
+// If publish fails, we stop: rows marked so far are committed, the failed
+// row and the rest stay unpublished and are picked up on the next call.
+// If the process dies after publish but before commit, the row is published
+// again later; the queue drops the duplicate by idempotency key.
+func (p *Postgres) PublishOutbox(ctx context.Context, limit int, publish func(context.Context, OutboxItem) error) (int, error) {
+	const sel = `
+SELECT id, donation_id, idempotency_key FROM outbox
+WHERE published_at IS NULL
+ORDER BY id
+LIMIT $1
+FOR UPDATE SKIP LOCKED`
+	const mark = `UPDATE outbox SET published_at = now() WHERE id = $1`
+
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	rows, err := tx.Query(ctx, sel, limit)
+	if err != nil {
+		return 0, fmt.Errorf("select outbox: %w", err)
+	}
+	var items []OutboxItem
+	for rows.Next() {
+		var it OutboxItem
+		if err := rows.Scan(&it.ID, &it.DonationID, &it.IdempotencyKey); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("scan outbox: %w", err)
+		}
+		items = append(items, it)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("read outbox: %w", err)
+	}
+
+	published := 0
+	var publishErr error
+	for _, it := range items {
+		if err := publish(ctx, it); err != nil {
+			publishErr = fmt.Errorf("publish %s: %w", it.IdempotencyKey, err)
+			break
+		}
+		if _, err := tx.Exec(ctx, mark, it.ID); err != nil {
+			return 0, fmt.Errorf("mark published: %w", err)
+		}
+		published++
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit: %w", err)
+	}
+	return published, publishErr
+}
