@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"donation-backend/internal/donation"
+	"github.com/filimonovadm/donation-payments/internal/donation"
 )
 
 const (

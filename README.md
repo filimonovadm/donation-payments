@@ -1,4 +1,4 @@
-# donation-backend
+# donation-payments
 
 Payment intake backend for online fundraising. Donors give to non-profits through a widget embedded on the NPO's site,
 and the backend must accept every donation exactly once: through traffic peaks, payment provider failures and the loss of a whole availability zone.

@@ -11,8 +11,8 @@ import (
 	"syscall"
 	"time"
 
-	"donation-backend/internal/api"
-	"donation-backend/internal/donation"
+	"github.com/filimonovadm/donation-payments/internal/api"
+	"github.com/filimonovadm/donation-payments/internal/donation"
 )
 
 func main() {

@@ -1,4 +1,4 @@
-module donation-backend
+module github.com/filimonovadm/donation-payments
 
 go 1.27.1
 

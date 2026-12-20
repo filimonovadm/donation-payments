@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"donation-backend/internal/donation"
+	"github.com/filimonovadm/donation-payments/internal/donation"
 )
 
 func newTestServer(t *testing.T) (*Server, http.Handler, *donation.Memory) {
