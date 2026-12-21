@@ -191,6 +191,21 @@ fixed by updating Go and a dependency.
 
 ## Adopting it
 
+### Why build this if Stripe already exists?
+
+As a product it is not new. Payment providers (Stripe, Adyen, PayPal) give idempotency keys, signed webhooks and settlement
+reports; donation platforms (Donorbox, Classy, CiviCRM, GiveWP) give an NPO a ready widget; payment orchestrators
+(Hyperswitch, Kill Bill) and workflow engines (Temporal) solve "do it exactly once" in general.
+
+What none of them removes is your own side of the integration. A company that takes donations still writes its API,
+its database, its queue, its worker and its webhook handler, and that is where money goes wrong: a worker that retries a
+timeout with a new key, a task published after a crash that never comes, a webhook applied twice. The provider is
+idempotent only for the key you send it.
+
+This repository is that side, designed and proven under failure. With the same provider and the same queue, a version
+without the safeguards charged 340 of 1,000 donors more than once in a chaos run; this one charged none
+([Results](results.md#without-the-safeguards)). The same decisions apply with any provider: see the next questions.
+
 ### How do I know any of this works?
 
 Three checks run in public GitHub Actions; the logs are open:

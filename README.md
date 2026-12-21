@@ -13,7 +13,9 @@
 Payment intake backend for online fundraising. Donors give to non-profits through a widget embedded on the NPO's site,
 and the backend must accept every donation exactly once: through traffic peaks, payment provider failures and the loss of a whole availability zone.
 
-The point is a payment path that never loses a donation or charges a donor twice, and the evidence that it does not.
+Payment providers such as Stripe are idempotent on their side. Double charges and lost payments come from your own side
+of the integration: the API, the database, the queue, the worker and the webhook handler that every company writes itself.
+This repository designs that side and proves it under failure: no donation lost, no donor charged twice.
 The right column comes from scripts in this repo and can be re-run; the left one from a run of a version with the four
 changes listed in **[Results](docs/results.md)**, where the details are.
 
