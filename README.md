@@ -60,6 +60,18 @@ so losing *that* zone is not covered: in production they would be a managed data
 The mock provider behaves like a real one where it matters: it honours idempotency keys, keeps its charges across restarts,
 charges and then loses the answer, and sends signed webhooks late and twice.
 
+**Two environments, one product.** The same code and the same images run in two independent setups, each with its own
+database and queue; nothing is shared between them. Every result below says which one it comes from.
+
+| | Docker Compose | Kubernetes (kind) |
+|---|---|---|
+| Proves | the payment logic under failure: no double charge, nothing lost, peaks absorbed | operations: zones, rolling deploys, disruption budgets, secrets from Vault |
+| Results | chaos check, load test, dashboards, alert drill | zone drain, Vault access and outage checks |
+| Runs on | a laptop in seconds, GitHub Codespaces, the Chaos workflow | a laptop, the Zone drain workflow |
+
+What goes into a company is neither: it is the Helm chart, with the company's own database, queue and secret store
+(see [how it fits into a company](#infrastructure-how-it-fits-into-a-company)).
+
 ## Architecture
 
 Green boxes and solid arrows are implemented; grey dashed ones are planned.
@@ -139,44 +151,59 @@ inside the `UPDATE` itself, so the worker, a webhook and reconciliation can race
 
 The system is split along the line most companies already draw between a platform team and a product team.
 The **platform** gives a cluster spread over zones, a secret store, monitoring and managed data services; the **application**
-arrives as one Helm chart that asks for them by name and never carries a password.
+arrives as one Helm chart that asks for them by name and never carries a password. In a company it looks like this:
 
 ```mermaid
-flowchart TB
-    subgraph platform ["Platform: provided once, shared by all teams"]
-        direction LR
-        k8s["Kubernetes<br/>nodes in 3 zones"]
-        store[("Secret store, outside the cluster<br/>Vault · AWS Secrets Manager<br/>Yandex Lockbox")]
-        eso["External Secrets<br/>Operator"]
-        sstore["SecretStore<br/>where the store is, how to log in"]
-        mon["Prometheus + Grafana<br/>Alertmanager"]
-        data[("Managed Postgres<br/>JetStream cluster")]
+flowchart LR
+    donor(["Donors<br/>widget on NPO sites"])
+    psp["Payment provider<br/>external"]
+
+    subgraph company ["Company infrastructure"]
+        subgraph cluster ["Kubernetes cluster · 3 zones"]
+            ingress["Ingress /<br/>load balancer"]
+            subgraph ns ["namespace donations · Helm chart from this repo"]
+                api["api × 3<br/>one per zone · PDB · HPA"]
+                worker["worker × 3<br/>one per zone · PDB"]
+                secret["ExternalSecret<br/>→ Secret"]
+                mon["alert rules · dashboards<br/>(files in this repo)"]
+            end
+            eso["External Secrets<br/>Operator"]
+            prom["Prometheus"]
+        end
+        pg[("Managed Postgres<br/>replicas in 3 zones")]
+        nats[["NATS JetStream<br/>3 nodes · R3"]]
+        vault[("Vault · Secrets Manager<br/>Yandex Lockbox")]
+        graf["Grafana · long-term metrics<br/>central, all clusters"]
+        cd["CI · registry ·<br/>GitOps (Argo CD)"]
     end
 
-    subgraph app ["Application: one Helm chart, one values file per environment"]
-        direction LR
-        es["ExternalSecret<br/>which values, at which path"]
-        secret["Secret<br/>donation-secrets"]
-        api["api × 3<br/>one per zone · PDB · HPA"]
-        worker["worker × 3<br/>one per zone · PDB"]
-    end
-
-    store --> eso
-    sstore -.-> eso
-    es -.-> eso
-    eso -->|creates and refreshes| secret
+    donor --> ingress --> api
+    api --> pg
+    api --> nats --> worker
+    worker --> pg
+    worker --> psp
+    psp -->|signed webhooks| ingress
+    vault --> eso --> secret
     secret --> api
     secret --> worker
-    api --> data
-    worker --> data
-    mon -->|scrapes /metrics| api
-    mon -->|scrapes /metrics| worker
+    prom -->|scrapes /metrics| api
+    prom -->|scrapes /metrics| worker
+    mon -.-> prom
+    prom --> graf
+    cd -->|helm upgrade| ns
 
+    classDef app fill:#d3f9d8,stroke:#2b8a3e,color:#1b4332
     classDef plat fill:#e7f5ff,stroke:#1971c2,color:#0b3d6b
-    classDef appc fill:#d3f9d8,stroke:#2b8a3e,color:#1b4332
-    class k8s,store,eso,sstore,mon,data plat
-    class es,secret,api,worker appc
+    classDef ext fill:#f1f3f5,stroke:#868e96,color:#343a40
+    class api,worker,secret,mon app
+    class ingress,eso,prom,pg,nats,vault,graf,cd plat
+    class donor,psp ext
 ```
+
+Green is what this repository ships: one Helm chart, plus alert rules and dashboards as files. Blue is what the company's
+platform already runs. In the local kind setup the blue boxes are stand-ins: Postgres, NATS and the mock provider run inside
+the cluster as single pods, Vault is a container next to it, and Prometheus and Grafana run only in Docker Compose
+(see [the two local setups](#run)).
 
 **Secrets, end to end.** No password is in the repository, in the chart or in a values file. The chain is the one
 a company would run, and it runs in the local cluster too ([`scripts/k8s-up.sh`](scripts/k8s-up.sh)):
@@ -233,6 +260,8 @@ fill in a handful of values; nothing in the templates or the code changes:
 
 ### Chaos check: 1000 donations under failures
 
+*Environment: Docker Compose.*
+
 [`scripts/chaos.py`](scripts/chaos.py) sends 1000 donations over a minute to a stack set up to fail, then checks the result
 against the provider's own records.
 
@@ -270,6 +299,8 @@ the widget retried with the same key, so no donor was charged twice.*
 
 ### Load: a 20× peak
 
+*Environment: Docker Compose.*
+
 [`load/donations.js`](load/donations.js) (k6): 5 requests/s, then 100 requests/s for a minute; 10% of requests are repeated with the same key.
 
 | | 1 worker | 4 workers |
@@ -292,6 +323,8 @@ peak lasts (~7,000 in progress) and one worker clears them at a steady ~18 per s
 
 ### Zone loss: drain a zone at the peak
 
+*Environment: Kubernetes (kind), three nodes labelled as zones.*
+
 [`scripts/zone-drain.sh`](scripts/zone-drain.sh) runs the same k6 peak inside the kind cluster and runs `kubectl drain`
 on the zone-a node on the way up to 100 requests/s. Its API pod and worker pod are evicted and rescheduled into zone-b and zone-c.
 
@@ -309,6 +342,8 @@ before it stops taking requests; and the worker hands unfinished tasks back to t
 The check was run against a broken setup too: one API replica pinned to zone-a and no PDB gave 64.5% failed requests.
 
 ## Observability
+
+*Environment: Docker Compose (Prometheus and Grafana run there; the Kubernetes pods carry scrape annotations for a cluster's own Prometheus).*
 
 Prometheus scrapes the API and every worker replica; Grafana comes up with three provisioned dashboards:
 
@@ -334,7 +369,7 @@ a campaign evening loses money and trust, and the team learns about it from angr
 
 ![An alert firing while the message queue is down](docs/images/alert-firing.png)
 
-*NATS stopped for four minutes on the local stack. The API kept accepting donations into the outbox, `OutboxNotPublishing`
+*Docker Compose. NATS stopped for four minutes on the local stack. The API kept accepting donations into the outbox, `OutboxNotPublishing`
 fired after two minutes, and when NATS came back the twelve waiting donations were paid within seconds and the alert cleared.
 This check found two real bugs, both fixed: after two minutes the NATS client gave up reconnecting for good, and the backlog
 gauge read 0 exactly while tasks piled up.*
@@ -380,6 +415,33 @@ payments stopping for good after a two-minute queue outage, a circuit breaker tu
 a deploy that put two of three pods in one zone, a chaos check that could not fail, and a dashboard that showed 29 donations lost that were not.
 
 ## Run
+
+The two setups side by side. Each has its own database and queue; run the one you need:
+
+```mermaid
+flowchart TB
+    subgraph mac ["Docker on your machine"]
+        direction TB
+        subgraph kind ["kind cluster · scripts/k8s-up.sh"]
+            direction LR
+            k_api["api × 3"] --> k_pg[("Postgres")]
+            k_api --> k_nats[["NATS"]] --> k_worker["worker × 3"] --> k_psp["mock provider"]
+            k_eso["External Secrets Operator<br/>reads the Vault container"]
+        end
+        vault[("Vault container donations-vault<br/>next to the cluster, not inside it")]
+        subgraph compose ["Docker Compose · docker compose up"]
+            direction LR
+            c_api["api"] --> c_pg[("Postgres")]
+            c_api --> c_nats[["NATS"]] --> c_worker["worker"] --> c_psp["mock provider"]
+            c_mon["Prometheus · Grafana"]
+        end
+    end
+
+    classDef c fill:#fff4e6,stroke:#e8590c,color:#7c2d12
+    classDef k fill:#e7f5ff,stroke:#1971c2,color:#0b3d6b
+    class c_api,c_pg,c_nats,c_worker,c_psp,c_mon c
+    class k_api,k_pg,k_nats,k_worker,k_psp,k_eso,vault k
+```
 
 **In the browser, nothing to install:**
 
