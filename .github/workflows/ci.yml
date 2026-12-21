@@ -114,7 +114,10 @@ jobs:
       - name: no passwords in the chart
         run: |
           if grep -h "^kind: Secret$" kind.yaml prod.yaml; then echo "the chart renders a Secret"; exit 1; fi
-          if grep -rniE "password: *[^ {]|secret: *['\"]?[a-z0-9]{8}" "$CHART"; then echo "a value looks like a password"; exit 1; fi
+          # A key named like a password with a literal value; comments are skipped.
+          if grep -rniE "password: *[^ {]|secret: *['\"]?[a-z0-9]{8}" "$CHART" | grep -vE '^[^:]+:[0-9]+: *#'; then
+            echo "a value looks like a password"; exit 1
+          fi
 
   image:
     runs-on: ubuntu-24.04
