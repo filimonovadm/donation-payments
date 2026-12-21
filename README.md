@@ -1,9 +1,24 @@
 # donation-payments
 
+[![CI](https://github.com/filimonovadm/donation-payments/actions/workflows/ci.yml/badge.svg)](https://github.com/filimonovadm/donation-payments/actions/workflows/ci.yml)
+[![Zone drain](https://github.com/filimonovadm/donation-payments/actions/workflows/zone-drain.yml/badge.svg)](https://github.com/filimonovadm/donation-payments/actions/workflows/zone-drain.yml)
+![Go](https://img.shields.io/github/go-mod/go-version/filimonovadm/donation-payments)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-3%20zones-326CE5?logo=kubernetes&logoColor=white)
+![NATS JetStream](https://img.shields.io/badge/NATS-JetStream-27AAE1?logo=natsdotio&logoColor=white)
+![Postgres](https://img.shields.io/badge/Postgres-17-4169E1?logo=postgresql&logoColor=white)
+
 Payment intake backend for online fundraising. Donors give to non-profits through a widget embedded on the NPO's site,
 and the backend must accept every donation exactly once: through traffic peaks, payment provider failures and the loss of a whole availability zone.
 
 I designed this system and built it end to end: API, data model, queueing, failure handling, observability and load testing.
+
+**At a glance**, every number below is produced by a script in this repo and can be re-run:
+
+- **0 double charges, 0 lost donations** in a chaos run: 1,000 donations, 50% provider timeouts, 10% errors, duplicate and late webhooks,
+  workers stopped and Postgres down mid-run. Checked against the provider's own records.
+- **20× traffic peak** (5 → 100 requests/s): p95 under 4 ms, 0 errors. The peak becomes a queue, not an outage.
+- **A whole availability zone drained at the peak** in Kubernetes: 0 failed requests out of ~10,400. Runs in CI on every change to the cluster setup.
+- **Every safeguard is tested by breaking it**: remove the unique index, the PDB or the signature check, and a test or a check goes red.
 
 ## The problem
 
