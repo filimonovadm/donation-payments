@@ -1,5 +1,5 @@
 # The mock payment provider: an external system in real life, so it is
-# not part of the drain demo. Pinned to zone-c with its journal volume.
+# not part of the zone drain check. Pinned to zone-c with its journal volume.
 apiVersion: v1
 kind: Service
 metadata:
