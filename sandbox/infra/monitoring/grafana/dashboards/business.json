@@ -21,7 +21,7 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 5,
+        "w": 4,
         "h": 5
       },
       "options": {
@@ -72,9 +72,9 @@
         "uid": "postgres"
       },
       "gridPos": {
-        "x": 5,
+        "x": 4,
         "y": 0,
-        "w": 5,
+        "w": 4,
         "h": 5
       },
       "options": {
@@ -125,9 +125,9 @@
         "uid": "postgres"
       },
       "gridPos": {
-        "x": 10,
+        "x": 8,
         "y": 0,
-        "w": 5,
+        "w": 4,
         "h": 5
       },
       "options": {
@@ -178,9 +178,9 @@
         "uid": "postgres"
       },
       "gridPos": {
-        "x": 15,
+        "x": 12,
         "y": 0,
-        "w": 5,
+        "w": 4,
         "h": 5
       },
       "options": {
@@ -236,14 +236,14 @@
     {
       "id": 4,
       "type": "stat",
-      "title": "Donor wait",
-      "description": "95% of donors got their confirmation faster than this.",
+      "title": "Accepted in",
+      "description": "95% of donations were accepted (HTTP 201) faster than this. The payment itself completes later: see Payment result in.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 20,
+        "x": 16,
         "y": 0,
         "w": 4,
         "h": 5
@@ -276,13 +276,78 @@
         {
           "refId": "A",
           "expr": "histogram_quantile(0.95, sum by (le) (increase(http_request_duration_seconds_bucket{route=\"POST /donations\"}[$__range])))",
-          "legendFormat": "Donor wait, 95% of donors",
+          "legendFormat": "Accepted in, 95% of donors",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
           "instant": true,
           "range": false
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "stat",
+      "title": "Payment result in",
+      "description": "95% of donations got their final answer (succeeded or declined) this long after they were accepted. The donor's widget shows the result then.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 0,
+        "w": 4,
+        "h": 5
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 1,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 60
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM status_changed_at - created_at)) AS value FROM donations WHERE $__timeFilter(created_at) AND status IN ('succeeded','failed')"
         }
       ]
     },
@@ -379,19 +444,89 @@
       ]
     },
     {
-      "id": 6,
+      "id": 11,
       "type": "timeseries",
-      "title": "How long donors wait",
-      "description": "Time until the donor sees the confirmation, for 95% of donors.",
+      "title": "Time to the payment result",
+      "description": "How long after acceptance donors got the final answer, 95% of donations accepted in each 10 seconds. Grows when payments queue up during a peak.",
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
       },
       "gridPos": {
         "x": 12,
         "y": 5,
         "w": 12,
         "h": 8
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "lineWidth": 3,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true,
+            "axisLabel": "seconds"
+          },
+          "unit": "s",
+          "min": 0,
+          "decimals": 1
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "payment result, 95% of donors"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT $__timeGroupAlias(created_at, '10s'), percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM status_changed_at - created_at)) AS \"payment result, 95% of donors\" FROM donations WHERE $__timeFilter(created_at) AND status IN ('succeeded','failed') GROUP BY 1 ORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Time to accept a donation",
+      "description": "Time until the API answers 201 (accepted, payment pending), for 95% of donors.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 24,
+        "h": 6
       },
       "interval": "5s",
       "options": {
@@ -419,7 +554,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "95% of donors wait less than"
+              "options": "accepted, 95% of donors"
             },
             "properties": [
               {
@@ -437,7 +572,7 @@
         {
           "refId": "A",
           "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{route=\"POST /donations\"}[30s])))",
-          "legendFormat": "95% of donors wait less than",
+          "legendFormat": "accepted, 95% of donors",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
@@ -449,7 +584,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "Payments in progress",
-      "description": "Payments accepted from donors but not yet confirmed by the payment provider. Grows during a peak, then returns to zero.",
+      "description": "Payments accepted from donors whose result has not come from the payment provider yet. Grows during a peak, then returns to zero.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -518,7 +653,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "Payments completed per second",
-      "description": "Payments confirmed by the provider (succeeded) or refused by the bank (declined).",
+      "description": "Payments that went through (succeeded) or were refused by the bank (declined).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
