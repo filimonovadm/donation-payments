@@ -1,0 +1,52 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  labels:
+    {{- include "dp.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  selector:
+    matchLabels: {app: worker}
+  template:
+    metadata:
+      labels: {app: worker}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9100"
+        {{- include "dp.secretChecksum" . | nindent 8 }}
+    spec:
+      {{- include "dp.zoneSpread" (dict "root" . "app" "worker") | nindent 6 }}
+      # On SIGTERM the worker finishes its batch and hands the rest back to
+      # the queue; a charge may take up to CHARGE_TIMEOUT (10 s).
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: worker
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/payment-worker"]
+          env:
+            - name: DB_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ include "dp.secretName" . }}, key: db-password}}
+            - name: DATABASE_URL
+              value: {{ include "dp.databaseUrl" . | quote }}
+            - {name: NATS_URL, value: {{ .Values.natsUrl | quote }}}
+            - {name: PROVIDER_URL, value: {{ .Values.providerUrl | quote }}}
+            - {name: METRICS_ADDR, value: ":9100"}
+          ports: [{name: metrics, containerPort: 9100}]
+          livenessProbe:
+            tcpSocket: {port: 9100}
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: worker
+  labels:
+    {{- include "dp.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.worker.pdb.minAvailable }}
+  selector:
+    matchLabels: {app: worker}

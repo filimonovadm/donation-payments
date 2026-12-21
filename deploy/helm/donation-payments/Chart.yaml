@@ -1,0 +1,6 @@
+apiVersion: v2
+name: donation-payments
+description: Donation intake API, payment workers and their state (Postgres, NATS), spread across availability zones.
+type: application
+version: 0.1.0
+appVersion: dev

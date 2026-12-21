@@ -1,0 +1,14 @@
+# Local kind cluster (deploy/kind/cluster.yaml): stateful parts pinned to
+# zone-c so draining zone-a or zone-b tests the stateless tier, and the mock
+# provider on. Passwords are the same local defaults as docker-compose.yml.
+secrets:
+  dbPassword: donation-dev
+  webhookSecret: dev-webhook-secret
+
+postgres:
+  nodeSelector: {topology.kubernetes.io/zone: zone-c}
+nats:
+  nodeSelector: {topology.kubernetes.io/zone: zone-c}
+provider:
+  enabled: true
+  nodeSelector: {topology.kubernetes.io/zone: zone-c}

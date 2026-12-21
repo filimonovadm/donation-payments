@@ -1,0 +1,59 @@
+{{- if .Values.provider.enabled }}
+# The mock payment provider: an external system in real life, so it is
+# not part of the zone drain check. Runs with its journal volume.
+apiVersion: v1
+kind: Service
+metadata:
+  name: provider
+  labels:
+    {{- include "dp.labels" . | nindent 4 }}
+spec:
+  selector: {app: provider}
+  ports: [{port: 8090}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: provider
+  labels:
+    {{- include "dp.labels" . | nindent 4 }}
+spec:
+  serviceName: provider
+  replicas: 1
+  selector:
+    matchLabels: {app: provider}
+  template:
+    metadata:
+      labels: {app: provider}
+      annotations:
+        {{- include "dp.secretChecksum" . | nindent 8 }}
+    spec:
+      {{- with .Values.provider.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: provider
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/mock-provider"]
+          env:
+            - {name: MOCK_LATENCY, value: {{ .Values.provider.latency | quote }}}
+            - {name: MOCK_DATA_FILE, value: /data/charges.jsonl}
+            - {name: MOCK_WEBHOOK_URL, value: "http://api:8080/webhooks/provider"}
+            - name: WEBHOOK_SECRET
+              valueFrom: {secretKeyRef: {name: {{ include "dp.secretName" . }}, key: webhook-secret}}
+          ports: [{containerPort: 8090}]
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8090}
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: {{ .Values.provider.storage }}}}
+{{- end }}

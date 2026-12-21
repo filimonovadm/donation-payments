@@ -1,0 +1,76 @@
+# Defaults for a production-like install. Local values for kind are in
+# values-kind.yaml. Resource names are fixed (api, worker, postgres, ...),
+# so install one release per namespace.
+
+image:
+  repository: donation-payments
+  tag: dev
+  pullPolicy: IfNotPresent
+
+# Spread api and worker one per zone. Nodes must carry this label.
+zoneLabel: topology.kubernetes.io/zone
+
+# Secrets: either name an existing Secret (from External Secrets, Vault,
+# sealed-secrets) with keys db-password and webhook-secret, or give the
+# values here and the chart creates the Secret. Never commit real ones.
+secrets:
+  existingSecret: ""
+  dbPassword: ""
+  webhookSecret: ""
+
+database:
+  host: postgres          # a managed database's endpoint when postgres.enabled=false
+  name: donation
+  user: donation
+  sslmode: disable        # the in-cluster Postgres has no TLS; use require for a managed one
+
+natsUrl: nats://nats:4222
+providerUrl: http://provider:8090
+
+api:
+  replicas: 3
+  # Pods leave the Service endpoints during this pause, before SIGTERM.
+  preStopSeconds: 5
+  pdb:
+    minAvailable: 2
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 6
+    cpuUtilization: 70
+  resources:
+    requests: {cpu: 100m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+worker:
+  replicas: 3
+  pdb:
+    minAvailable: 2
+  resources:
+    requests: {cpu: 50m, memory: 32Mi}
+    limits: {memory: 128Mi}
+
+# In-cluster state: single instances for development. In production turn
+# them off and point database.host / natsUrl at managed, multi-zone services.
+postgres:
+  enabled: true
+  image: postgres:17-alpine
+  storage: 1Gi
+  nodeSelector: {}
+  # ConfigMap with migrations/*.sql, applied on the first start of an empty
+  # volume. Helm cannot read files outside the chart, so the install script
+  # creates it. Empty: no migrations mounted.
+  migrationsConfigMap: migrations
+
+nats:
+  enabled: true
+  image: nats:2.11-alpine
+  storage: 1Gi
+  nodeSelector: {}
+
+# The mock payment provider. Off in production: the real provider is external.
+provider:
+  enabled: false
+  latency: 50ms
+  storage: 1Gi
+  nodeSelector: {}
