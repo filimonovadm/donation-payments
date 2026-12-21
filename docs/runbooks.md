@@ -1,11 +1,11 @@
 # Runbooks
 
-One section per alert in [`deploy/prometheus/alerts.yml`](../deploy/prometheus/alerts.yml); each alert links here through its
+One section per alert in [`alerts.yml`](../sandbox/infra/monitoring/alerts.yml); each alert links here through its
 `runbook_url`. Every section answers the same questions: what is happening, what donors see, what to check, what to do,
 when to escalate.
 
-Commands are for the Kubernetes setup (namespace `donations`). On the Docker Compose stack use `docker compose logs <service>`
-and `docker compose exec postgres psql -U donation -d donation` instead.
+The application runs in Kubernetes (namespace `donations`); Postgres and NATS are outside the cluster, here the containers
+`donations-postgres` and `donations-nats` (in a company: the managed services and their consoles).
 
 Two things hold during every incident below, and they shape every decision:
 
@@ -18,7 +18,7 @@ Useful everywhere:
 
 ```bash
 # Where donations stand right now
-kubectl -n donations exec postgres-0 -- psql -U donation -d donation -c \
+docker exec donations-postgres psql -U donation -d donation -c \
   "SELECT status, count(*), min(created_at) AS oldest FROM donations GROUP BY 1"
 # Recent worker events
 kubectl -n donations logs deploy/worker --since=15m | grep -E '"level":"(WARN|ERROR)"'
@@ -54,12 +54,12 @@ what the provider did), **Donations** (everything).
 **Donors see:** nothing yet. Donations are accepted (`201`); payments do not start, so confirmations from the provider are delayed.
 
 **Check:**
-1. Is NATS up? `kubectl -n donations get pod nats-0`, `kubectl -n donations logs nats-0 --tail=50`
+1. Is NATS up? `docker ps -f name=donations-nats`, `docker logs donations-nats --tail=50`
 2. Relay errors: `kubectl -n donations logs deploy/api --since=10m | grep "outbox relay pass failed"`
 3. Is the backlog growing? `outbox_backlog` on the Donations dashboard.
 
 **Do:**
-- Bring NATS back (restart the pod, free its disk if full). The API reconnects on its own, however long the outage, and
+- Bring NATS back (restart it, free its disk if full). The API reconnects on its own, however long the outage, and
   publishes the backlog within seconds; the alert clears.
 - Do not restart the API "to be sure": it is not needed, and the backlog is safe in Postgres.
 
@@ -105,7 +105,7 @@ the queue and are processed when workers return.
 **Donors see:** an error in the widget; the widget retries with the same key, so a retry is safe, but some donors give up.
 
 **Check:**
-1. Postgres: `kubectl -n donations get pod postgres-0`, `kubectl -n donations logs deploy/api --since=10m | grep -i error`.
+1. Postgres: `docker ps -f name=donations-postgres`, `kubectl -n donations logs deploy/api --since=10m | grep -i error`.
    Almost every 5xx here is the database.
 2. Readiness: `kubectl -n donations get pods -l app=api`. Pods that are not ready get no traffic.
 3. A release? `kubectl -n donations rollout history deploy/api`

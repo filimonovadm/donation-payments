@@ -112,7 +112,7 @@ A peak becomes a longer queue, not errors. Load test, 5 → 100 requests/s with 
 | Failed requests | 0 | 0 |
 | Queue drained after the peak | ~6.5 min | ~20 s |
 
-Workers scale horizontally with no code change. → [`load/donations.js`](../load/donations.js)
+Workers scale horizontally with no code change. → [`load/donations.js`](../sandbox/checks/load/donations.js)
 
 ### What happens if a whole availability zone goes down?
 
@@ -120,7 +120,7 @@ In Kubernetes, the API and the workers run one replica per zone (`topologySpread
 readiness probes and a `preStop` delay so a pod leaves the load balancer before it stops. Draining a whole zone at the peak
 of the load test: **0 failed requests out of ~10,400**, every donation stored once and settled. The same setup with one replica
 and no PDB loses 64.5% of requests: the safeguards are what make the difference.
-→ [Helm chart](../deploy/helm/donation-payments), [`scripts/zone-drain.sh`](../scripts/zone-drain.sh)
+→ [Helm chart](../deploy/helm/donation-payments), [`zone-drain.sh`](../sandbox/checks/zone-drain.sh)
 
 ### How does it deploy without downtime?
 
@@ -137,7 +137,7 @@ The main indicator is **the share of donations that succeed**, not CPU or HTTP 2
 payments hang. Prometheus metrics and a Grafana dashboard ship with the system: request rate and latency per route, 5xx share,
 queue and outbox backlog, provider outcomes, breaker state per worker, retries, and **who settled each donation**
 (worker, webhook or reconciliation: a growing share of reconciliation means the main path is losing something).
-→ [`metrics.go`](../internal/metrics/metrics.go), [`deploy/grafana`](../deploy/grafana)
+→ [`metrics.go`](../internal/metrics/metrics.go), [`sandbox/infra/monitoring`](../sandbox/infra/monitoring)
 
 ### Who gets woken up, and when?
 
@@ -146,7 +146,7 @@ draining, no workers, API errors, the provider down, retries exhausted, reconcil
 (money at risk now), two open a ticket. Thresholds ignore what is normal: a peak that drains, a quiet night with two donations,
 one worker of two restarting. Every rule has a unit test that it fires on its problem and stays quiet on the look-alike,
 run in CI. Each alert links to a [runbook](runbooks.md) with what to check and what to do.
-→ [`alerts.yml`](../deploy/prometheus/alerts.yml), [`alerts_test.yml`](../deploy/prometheus/alerts_test.yml)
+→ [`alerts.yml`](../sandbox/infra/monitoring/alerts.yml), [`alerts_test.yml`](../sandbox/infra/monitoring/alerts_test.yml)
 
 ### What has gone wrong, and what did you do about it?
 
@@ -164,11 +164,11 @@ in one transaction, so an event is never recorded without its effect. → [`inte
 ### What about card data and secrets?
 
 Card data never touches this system: donations hold an amount, a currency and a campaign; provider events hold the provider's charge ID.
-No password is in the repository or the Helm chart. In Kubernetes they live in a secret store outside the cluster (locally, a Vault container next to it)
+No password is in the repository or the Helm chart. They live in a secret store outside the cluster (locally, a Vault container next to it)
 and reach the pods through External Secrets Operator, which logs in with a short-lived service account token and may read one
 path only; another service account, another path or a token for another audience is refused. When Vault is down, the pods keep
 the last values and keep taking payments. Moving to a company's Vault, AWS Secrets Manager or Yandex Lockbox changes one
-SecretStore, not the application. → [Deploying it](deployment.md#in-a-company)
+SecretStore, not the application. → [Deploying it](deployment.md#secrets)
 Every change is scanned:
 `govulncheck` for vulnerabilities our code can reach, `trivy` for the image. Both found real issues on their first run,
 fixed by updating Go and a dependency.
@@ -188,7 +188,7 @@ Three checks run in public GitHub Actions; the logs are open:
 - **Zone drain** when the Kubernetes setup changes: a three-zone cluster, one zone drained at the peak.
 
 The safeguards themselves were tested by breaking them: remove the unique index, the status guard, the signature check or the PDB,
-and a test or a check goes red. Run it yourself: `docker compose up -d --build && python3 scripts/chaos.py`.
+and a test or a check goes red. Run it yourself: `sandbox/up.sh && python3 sandbox/checks/chaos.py`.
 
 ### We use a different payment provider. How much changes?
 
@@ -217,7 +217,8 @@ Stated plainly, so nothing here surprises you later:
 
 - **The payment provider is a mock** with configurable faults; it behaves like a real one where it matters (idempotency keys,
   durable charges, lost answers, signed duplicate webhooks), but no real money moves.
-- **Postgres, NATS and the provider run as single instances** in one zone; losing *that* zone is not covered here.
+- **Postgres, NATS and Vault run as single containers** outside the cluster, standing in for managed services; their own
+  availability (replicas across zones) is what those services provide and is not tested here.
 - **Performance numbers come from a laptop and a CI runner.** They show where the limits are and how the system scales,
   not production capacity.
 - **Multi-region failover is not built.** The design for it: asynchronous replication plus reconciliation against the provider

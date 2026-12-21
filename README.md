@@ -54,15 +54,14 @@ Payment providers time out and send duplicate webhooks, and clients retry. Three
 | Zone loss | Kubernetes across 3 zones: one API and one worker per zone, PDB, HPA, `preStop` before shutdown. A zone drained at the peak: 0 failed requests. | done (kind) |
 | Secrets | None in git or the Helm chart: in Kubernetes they come from Vault through External Secrets Operator. | done (kind) |
 
-**Scope.** The payment provider and the zones are emulated (a mock provider with configurable faults; Docker Compose,
-or a kind cluster whose three nodes are labelled as zones), so the whole system, including failure injection, runs on one machine.
-In Kubernetes the stateless services are spread over the zones; Postgres, NATS and the provider are single instances in one zone,
-so losing *that* zone is not covered: in production they would be a managed database and a 3-node JetStream cluster. No real payments or card data are processed.
+**Scope.** The payment provider and the zones are emulated (a mock provider with configurable faults; a kind cluster whose
+three nodes are labelled as zones), so the whole system, including failure injection, runs on one machine. Only the application
+runs in Kubernetes; Postgres, NATS, the provider, Vault, Prometheus and Grafana run outside the cluster as single containers,
+standing in for a company's managed services (a multi-zone database, a 3-node JetStream cluster). No real payments or card data are processed.
 The mock provider behaves like a real one where it matters: it honours idempotency keys, keeps its charges across restarts,
 charges and then loses the answer, and sends signed webhooks late and twice.
 
-The results come from two setups of the same code, Docker Compose and Kubernetes (kind); each result says which.
-**[Deploying it](docs/deployment.md)**: the two setups, the Helm chart, secrets from Vault, and what changes in a company.
+**[Deploying it](docs/deployment.md)**: what runs where, the Helm chart, secrets from Vault, metrics, and what changes in a company.
 
 ## Architecture
 
@@ -76,12 +75,15 @@ flowchart LR
         lb["Global LB / GeoDNS<br/>health checks"]
     end
 
-    subgraph region ["Region · Docker Compose or Kubernetes across 3 zones"]
+    subgraph k8s ["Kubernetes · 3 zones"]
         api["donation-api<br/>Idempotency-Key<br/>outbox relay"]
+        wh["POST /webhooks/provider<br/>HMAC · event_id"]
+        worker["payment-worker<br/>retries · circuit breaker<br/>reconciliation"]
+    end
+
+    subgraph data ["Outside the cluster · managed services"]
         db[("Postgres<br/>donations · outbox<br/>provider_events")]
         q[["NATS JetStream<br/>work queue, dedup"]]
-        worker["payment-worker<br/>retries · circuit breaker<br/>reconciliation"]
-        wh["POST /webhooks/provider<br/>HMAC · event_id"]
     end
 
     psp["Mock payment provider<br/>timeouts · 5xx · late and<br/>duplicate webhooks"]
@@ -143,9 +145,7 @@ inside the `UPDATE` itself, so the worker, a webhook and reconciliation can race
 
 ### Chaos check: 1000 donations under failures
 
-*Environment: Docker Compose.*
-
-[`scripts/chaos.py`](scripts/chaos.py) sends 1000 donations over a minute to a stack set up to fail, then checks the result
+[`chaos.py`](sandbox/checks/chaos.py) sends 1000 donations over a minute to a stack set up to fail, then checks the result
 against the provider's own records.
 
 | Fault injected | |
@@ -165,9 +165,9 @@ against the provider's own records.
 | Every `succeeded` donation has a succeeded charge at the provider | pass |
 | No `failed` donation was charged; no charge without a donation | pass |
 
-Numbers from one run: 947 succeeded and 53 failed; 888 client retries while Postgres was down, all answered with the original donation;
-1,298 webhooks delivered, 298 duplicates dropped by `event_id`, 40 answered `500` while the database was down and delivered again;
-everything settled within 8 minutes.
+Numbers from one run: 953 succeeded and 47 declined; client retries while Postgres was down were all answered with the original donation;
+1,284 webhooks delivered, 284 duplicates dropped by `event_id`, those that hit the database outage delivered again;
+everything settled within about 6 minutes.
 
 The check was itself tested on a broken worker (one that treats a timeout as a decline). At first it passed, because the webhook
 always arrived before the worker's timeout; delaying webhooks made it fail as it should.
@@ -182,21 +182,19 @@ the widget retried with the same key, so no donor was charged twice.*
 
 ### Load: a 20× peak
 
-*Environment: Docker Compose.*
+[`donations.js`](sandbox/checks/load/donations.js) (k6): 5 requests/s, then 100 requests/s for a minute; 10% of requests are repeated with the same key.
 
-[`load/donations.js`](load/donations.js) (k6): 5 requests/s, then 100 requests/s for a minute; 10% of requests are repeated with the same key.
-
-| | 1 worker | 4 workers |
+| | 1 worker | 3 workers (default) |
 |---|---|---|
-| Requests | 10,395 | 10,395 |
-| p95 of `POST /donations` | 3.8 ms | 3.2 ms |
+| Requests | 10,395 | 10,394 |
+| p95 of `POST /donations` | 3.8 ms | 2.7 ms |
 | Failed requests / replay mismatches | 0 / 0 | 0 / 0 |
-| Tasks waiting when the peak ended | 6,889 | ~1,000 |
-| Time to drain the queue after the peak | ~6.5 min | ~20 s |
+| Tasks waiting at the top of the peak | ~7,000 | ~3,100 |
+| Time to drain the queue after the peak | ~6.5 min | ~1 min |
 
 The API takes the peak at a steady few milliseconds because it only writes the donation and its outbox row;
 the peak turns into a queue, not into errors. The worker is the bottleneck (about 18 donations/s per replica with a 50 ms provider)
-and scales out with no code change. In Kubernetes it should scale on queue lag, not CPU: it spends its time waiting for the provider.
+and scales out with no code change. It should scale on queue lag, not CPU: it spends its time waiting for the provider.
 All numbers come from one laptop and a mock provider: they show where the limits are and how the system scales, not production capacity.
 
 ![Business view of the 20x peak](docs/images/grafana-load.png)
@@ -206,16 +204,14 @@ peak lasts (~7,000 in progress) and one worker clears them at a steady ~18 per s
 
 ### Zone loss: drain a zone at the peak
 
-*Environment: Kubernetes (kind), three nodes labelled as zones.*
-
-[`scripts/zone-drain.sh`](scripts/zone-drain.sh) runs the same k6 peak inside the kind cluster and runs `kubectl drain`
+[`zone-drain.sh`](sandbox/checks/zone-drain.sh) runs the same k6 peak inside the cluster and runs `kubectl drain`
 on the zone-a node on the way up to 100 requests/s. Its API pod and worker pod are evicted and rescheduled into zone-b and zone-c.
 
 | | Result |
 |---|---|
 | Requests during the run | 10,394 |
 | Failed requests | 0 |
-| p95 of `POST /donations` | 3.4–12.6 ms |
+| p95 of `POST /donations` | 2.4–12.6 ms over several runs |
 | Donations stored / requests that create one | 9,449 / 9,449 |
 | Left `pending` or `unknown` after the run | 0 |
 
@@ -224,40 +220,22 @@ available, so a drain evicts one at a time; readiness on `/readyz` and a 5 s `pr
 before it stops taking requests; and the worker hands unfinished tasks back to the queue on SIGTERM.
 The check was run against a broken setup too: one API replica pinned to zone-a and no PDB gave 64.5% failed requests.
 
-## Observability
+## Operations: knowing before donors do
 
-*Environment: Docker Compose.*
+For a fundraising platform the cost of a problem is counted in donations: a payment path quietly stuck through a campaign
+evening loses money and trust. So monitoring is about donations and payments, not CPU or disk.
 
-Prometheus scrapes the API and every worker replica; Grafana comes up with three provisioned dashboards:
+An agent in the cluster scrapes the API and the workers and sends the metrics to the central Prometheus outside it.
+The SLI is the share of donations that succeeded (`donation_status_changes_total{status, source}`); `source` shows what settled
+each one: the worker, a webhook or reconciliation. Grafana comes up with three dashboards:
 
 | Dashboard | For | Shows |
 |---|---|---|
-| **Donations: business view** (home) | a fundraising or product team | donations received, payments succeeded, declined, still in progress (exact counts from the database), donor wait time, payments in progress |
-| **Chaos run** | anyone watching a failure | four questions: are donations accepted, how much work waits, who settles donations, what the provider did |
-| **Donations** | engineers on call | everything below |
+| **Donations: business view** (home) | a fundraising or product team | donations received, succeeded, declined, still in progress (exact counts from the database), donor wait time |
+| **Chaos run** | anyone watching a failure | are donations accepted, how much work waits, who settles donations, what the provider did |
+| **Donations** | engineers on call | queue lag, outbox, provider calls and latency, circuit breakers, API errors and p95 by route, retries, webhooks |
 
-
-- **SLI:** the share of donations that succeeded, from `donation_status_changes_total{status, source}`, not from CPU or HTTP codes.
-  `source` shows what settled each donation: the worker, a webhook or reconciliation.
-- **Waiting work:** queue lag (`queue_pending_tasks`) and `outbox_backlog`.
-- **Provider:** calls by result (`succeeded`, `declined`, `timeout`, `error`, `breaker_open`), latency, circuit breaker state per worker.
-- **API:** requests, 5xx share and p95 by route pattern (`GET /donations/{id}`, never the raw path).
-- Retries, give-ups, reconciliation requeues, webhooks by result.
-
-## Operations: knowing before donors do
-
-Resilience keeps donations safe; operations make sure people find out when something breaks, without being woken up for nothing.
-For a fundraising platform the cost of a problem is counted in donations: a payment path that is quietly stuck through
-a campaign evening loses money and trust, and the team learns about it from angry donors the next morning.
-
-![An alert firing while the message queue is down](docs/images/alert-firing.png)
-
-*Docker Compose. NATS stopped for four minutes on the local stack. The API kept accepting donations into the outbox, `OutboxNotPublishing`
-fired after two minutes, and when NATS came back the twelve waiting donations were paid within seconds and the alert cleared.
-This check found two real bugs, both fixed: after two minutes the NATS client gave up reconnecting for good, and the backlog
-gauge read 0 exactly while tasks piled up.*
-
-**What the service promises** (service level objectives, measured by the tests and runs above):
+**What the service promises:**
 
 | Promise to donors and the NPO | Target | How it is measured |
 |---|---|---|
@@ -266,36 +244,29 @@ gauge read 0 exactly while tasks piled up.*
 | A charged donation is never lost or charged twice | 0, always | chaos check against the provider's records, in CI weekly |
 | Every donation gets a final answer | nothing in progress for long | `queue_pending_tasks`, `outbox_backlog`, reconciliation |
 
-**Alerts** ([`deploy/prometheus/alerts.yml`](deploy/prometheus/alerts.yml)): `page` means money is at risk now, `ticket` means look today, nothing is lost yet.
+**Alerts** ([`alerts.yml`](sandbox/infra/monitoring/alerts.yml)): `page` means money is at risk now, `ticket` means look today, nothing is lost yet.
 
-| Alert | What it means in plain words | Fires after | Level |
-|---|---|---|---|
-| `DonationSuccessRateLow` | fewer than 90% of donations succeed; not raised on a quiet night with a handful of donations | 10 min | page |
-| `OutboxNotPublishing` | donations are accepted but payments do not start (queue down) | 2 min | page |
-| `PaymentQueueNotDraining` | over 1,000 payments have waited for 15 minutes; a peak that clears does not count | 15 min | page |
-| `NoPaymentWorkers` | nothing is processing payments | 2 min | page |
-| `DonationAPIErrors` | over 5% of donation requests fail | 5 min | page |
-| `PaymentProviderUnavailable` | the circuit breaker has not closed for 10 minutes: the provider is down | 10 min | page |
-| `PaymentRetriesExhausted` | a payment ran out of retries; reconciliation will settle it | at once | ticket |
-| `ReconciliationSettlingTooMuch` | the safety net settles over 10% of donations: webhooks or tasks are going missing | 15 min | ticket |
+| Alert | What it means in plain words | Level |
+|---|---|---|
+| `DonationSuccessRateLow` | fewer than 90% of donations succeed (not raised on a quiet night with a handful) | page |
+| `OutboxNotPublishing` | donations are accepted but payments do not start (queue down) | page |
+| `PaymentQueueNotDraining` | over 1,000 payments have waited for 15 minutes; a peak that clears does not count | page |
+| `NoPaymentWorkers` | nothing is processing payments | page |
+| `DonationAPIErrors` | over 5% of donation requests fail | page |
+| `PaymentProviderUnavailable` | the provider has been down for 10 minutes | page |
+| `PaymentRetriesExhausted` | a payment ran out of retries; reconciliation will settle it | ticket |
+| `ReconciliationSettlingTooMuch` | the safety net settles over 10% of donations: something goes missing | ticket |
 
-Each alert links to its **[runbook](docs/runbooks.md)**: what donors see, what to check, what to do, when to escalate.
-Every alert has a unit test ([`alerts_test.yml`](deploy/prometheus/alerts_test.yml), `promtool test rules`, run in CI):
-it fires on its problem and stays quiet on the normal situation that looks like it, such as a peak that drains or one worker of two restarting.
-Each test was checked by breaking the rule: a plain queue threshold pages on every peak, and a missing `for` pages on a blip.
+Each alert links to its **[runbook](docs/runbooks.md)** and has unit tests ([`alerts_test.yml`](sandbox/infra/monitoring/alerts_test.yml),
+`promtool`, in CI): it fires on its problem and stays quiet on the normal situation that looks like it, such as a peak that drains.
 
-**What this gives the business**
+![An alert firing while the message queue is down](docs/images/alert-firing.png)
 
-- **Problems found in minutes, not from donor complaints.** Each alert is about donations and payments, not CPU or disk, so it fires when donors are affected and only then.
-- **No lost money during an outage.** The design keeps donations safe while something is down; the alert tells the team to fix the cause, not to recover lost data.
-- **No alert fatigue.** Thresholds ignore normal peaks and quiet hours, and only "money at risk now" wakes someone up. An on-call engineer who trusts the pager reacts faster.
-- **Every number is checkable.** The dashboard counts come from the database, and the alerts are tested like code, so a release cannot silently break monitoring.
+*NATS stopped for four minutes. The API kept accepting donations into the outbox, `OutboxNotPublishing` fired after two minutes,
+and when NATS came back the waiting donations were paid within seconds. This drill found two real bugs, both fixed: the NATS client
+gave up reconnecting for good after two minutes, and the backlog gauge read 0 exactly while tasks piled up.*
 
-Routing to people (Alertmanager to Slack or PagerDuty) is left out: it is configuration for a specific team.
-
-**[Postmortems](docs/postmortems.md)**: five problems the checks found, written up as incidents (cause, fix, lessons):
-payments stopping for good after a two-minute queue outage, a circuit breaker turning an outage into 8,000 retries,
-a deploy that put two of three pods in one zone, a chaos check that could not fail, and a dashboard that showed 29 donations lost that were not.
+**[Postmortems](docs/postmortems.md)**: five problems the checks found, written up as incidents: cause, fix, lessons.
 
 ## Run
 
@@ -303,14 +274,14 @@ a deploy that put two of three pods in one zone, a chaos check that could not fa
 
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/filimonovadm/donation-payments)
 
-The codespace builds and starts the whole stack (about 3 minutes) and opens Grafana. Open the **Chaos run** dashboard, then in
-the terminal run `python3 scripts/chaos.py -n 300` and watch donations survive a lost provider, stopped workers and a database
+The codespace brings up the cluster and the services next to it (about 5 minutes) and opens Grafana. Open the **Chaos run** dashboard, then in
+the terminal run `python3 sandbox/checks/chaos.py -n 300` and watch donations survive a lost provider, stopped workers and a database
 outage; the script ends with its 7 checks. A codespace uses the free monthly Codespaces quota of whoever opens it.
 
-**Locally:**
+**Locally** (needs Docker, [kind](https://kind.sigs.k8s.io), kubectl and Helm):
 
 ```bash
-docker compose up -d --build
+sandbox/up.sh      # the kind cluster with the app; Postgres, NATS, provider, Vault, Prometheus, Grafana next to it
 curl -i -X POST localhost:8080/donations \
   -H 'Idempotency-Key: donation-1' -H 'Content-Type: application/json' \
   -d '{"amount_minor":2500,"currency":"USD","campaign_id":"giving-tuesday"}'
@@ -323,34 +294,31 @@ Send the same command twice: the second answer is `200` with the same `id`. Then
 | API | http://localhost:8080 |
 | Grafana (business view on the home page, no login to view) | http://localhost:3000 |
 | Prometheus | http://localhost:9090 |
+| Vault (token: `VAULT_ROOT_TOKEN` in the generated `sandbox/infra/.env`) | http://localhost:8200 |
 | Mock provider | http://localhost:8091 (`GET /charges` lists every charge) |
-| NATS monitoring | http://localhost:8222 |
-
-Faults are set through environment variables, for example:
 
 ```bash
-MOCK_TIMEOUT_RATE=0.5 MOCK_WEBHOOK_DUP_RATE=0.3 docker compose up -d   # a provider that loses half its answers
-docker compose up -d --scale worker=4                                  # more workers
-python3 scripts/chaos.py                                                # the full chaos check (~8 min)
-docker compose --profile load run --rm k6                               # the load test (~3 min)
+python3 sandbox/checks/chaos.py                                         # the chaos check (~8 min)
+sandbox/checks/zone-drain.sh                                            # drain zone-a under the 20x peak (~5 min)
+docker compose -f sandbox/infra/compose.yaml --profile load run --rm k6 # the load test (~3 min)
+sandbox/app/up.sh                                                       # after a code change: new image, helm upgrade
+kind delete cluster --name donations && docker compose -f sandbox/infra/compose.yaml down   # stop it all
 ```
 
-In Kubernetes: `scripts/k8s-up.sh`, then `scripts/zone-drain.sh`; see [Deploying it](docs/deployment.md#kubernetes-locally).
-
-Every setting is listed in [`.env.example`](.env.example).
+What runs where and why: [Deploying it](docs/deployment.md).
 
 ## Test
 
 ```bash
 go test ./...                       # unit tests, no infrastructure needed
-docker compose up -d postgres nats
-TEST_DATABASE_URL='postgres://donation:donation-dev@localhost:5433/donation?sslmode=disable' \
+set -a; source sandbox/infra/.env; set +a   # the passwords sandbox/up.sh made
+TEST_DATABASE_URL="postgres://donation:$DB_PASSWORD@localhost:5433/donation?sslmode=disable" \
 TEST_NATS_URL=nats://localhost:4222 \
   go test ./... -race -count=1      # plus integration tests against real Postgres and NATS
 ```
 
 Integration tests run in their own database (`donation_test`, recreated with all migrations on every run) and their own stream,
-so they can run next to the live stack. The key tests were checked against deliberately broken code: remove the protection,
+so they can run next to the live system. The key tests were checked against deliberately broken code: remove the protection,
 the test fails.
 
 **CI** ([`.github/workflows`](.github/workflows)), all results public in the Actions tab:
@@ -358,8 +326,8 @@ the test fails.
 | Workflow | When | What |
 |---|---|---|
 | CI | every push and pull request | gofmt, `go vet`, `govulncheck`, all tests with `-race` against real Postgres and NATS, alert rule tests (`promtool`), Helm chart lint and render, image build, `trivy` image scan |
-| Chaos | payment path changes, weekly, on demand | the compose stack and `scripts/chaos.py` with 1,000 donations |
-| Zone drain | Kubernetes setup changes, on demand | kind with three zones, zone-a drained at the 20× peak |
+| Chaos | payment path changes, weekly, on demand | the whole system and `chaos.py` with 1,000 donations |
+| Zone drain | Kubernetes setup changes, on demand | the whole system, zone-a drained at the 20× peak |
 
 A run with skipped tests fails: integration tests skip themselves without a database, and a green run that tested nothing
 is worse than a red one. `govulncheck` fails only on vulnerabilities our code can reach; on its first run it found 15 in the
@@ -376,37 +344,25 @@ Go standard library and `trivy` found one in a NATS dependency, fixed by updatin
 - **The circuit breaker is per worker replica.** A shared breaker would need Redis or a service mesh (outlier detection).
   "5 failures in a row" is crude: with 50% timeouts it opens often; a failure-rate window would be smoother.
 - **Migrations run on the first start of an empty volume.** On an existing volume new files in `migrations/` are applied by hand
-  (`docker compose exec -T postgres psql -U donation -d donation < migrations/00N_*.sql`). A real deployment needs a migration tool.
+  (`docker exec -i donations-postgres psql -U donation -d donation < migrations/00N_*.sql`). A real deployment needs a migration tool.
 - **The API's HPA scales on CPU.** It is enough for a handler that only writes to Postgres; the worker should scale on
   queue lag, which needs KEDA or a custom metrics adapter and is not set up here.
-- **Local defaults in Docker Compose.** The database password (also in the Grafana data source and the CI test database) and the webhook secret
-  in `docker-compose.yml` are local defaults for the laptop stack. The Kubernetes setup has none: its passwords come from Vault.
+- **Single containers stand in for managed services.** Postgres, NATS and Vault (dev mode, in memory) outside the cluster are one
+  instance each; their availability is what a company's managed services provide.
 
 ## Layout
 
+At the root is the product; everything that stands in for a company on one machine is in `sandbox/`.
+
 | Path | What |
 |---|---|
-| `cmd/donation-api` | HTTP API, outbox relay, graceful shutdown |
-| `cmd/payment-worker` | queue consumer, payment processor, reconciliation loop, `/metrics` on :9100 |
-| `cmd/mock-provider` | the fake payment provider |
-| `internal/api` | handlers, validation, webhook endpoint |
-| `internal/donation` | donation types, Postgres store (idempotent create, outbox, status rules, events) |
-| `internal/queue` | JetStream stream, publisher, consumer with backoff and pause |
-| `internal/payment` | processor, circuit breaker, reconciler |
-| `internal/provider` | HTTP client for the provider |
-| `internal/mockprovider` | mock provider: idempotency, faults, journal file, webhooks |
-| `internal/webhook` | HMAC signing and verification, event format |
-| `internal/metrics` | all Prometheus metrics and the HTTP middleware |
-| `migrations` | SQL schema |
-| `scripts/chaos.py` | chaos check |
-| `load/donations.js` | k6 load test |
-| `.github/workflows` | CI (lint, tests, vulnerability scans, image), chaos check, zone drain in kind |
-| `deploy/helm/donation-payments` | Helm chart: API, workers, PDB, HPA, zone spread; in-cluster Postgres, NATS and mock provider, each optional |
-| `deploy/kind` | the 3-zone kind cluster, the cluster side of the outside Vault, the SecretStore, the k6 job for the zone drain |
-| `docs/deployment.md` | the two setups, the Helm chart, secrets from Vault, moving it into a company |
-| `docs/runbooks.md`, `docs/postmortems.md` | what to do for each alert; problems found and how they were fixed |
-| `deploy/prometheus`, `deploy/grafana` | Prometheus config, alert rules and their tests, Grafana provisioning and dashboards |
-| `scripts/k8s-up.sh`, `scripts/zone-drain.sh` | bring up kind, drain a zone under load |
+| `cmd/`, `internal/`, `migrations/`, `Dockerfile` | the application: API, worker, mock provider; packages for the store, queue, payments, webhooks, metrics |
+| `deploy/helm/donation-payments` | the Helm chart: API, workers, PDB, HPA, zone spread, secrets through External Secrets |
+| `sandbox/cluster` | the 3-zone kind cluster and the platform pieces in it: External Secrets Operator, Vault login, Prometheus agent |
+| `sandbox/infra` | the services outside the cluster; `monitoring/` holds alert rules with tests and Grafana dashboards |
+| `sandbox/app` | builds the image and installs the chart into the cluster |
+| `sandbox/checks` | chaos check, k6 load test, zone drain |
+| `docs/` | deployment, runbooks, postmortems, FAQ |
 
 ## Next
 
