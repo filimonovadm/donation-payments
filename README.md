@@ -1,6 +1,7 @@
 # donation-payments
 
 [![CI](https://github.com/filimonovadm/donation-payments/actions/workflows/ci.yml/badge.svg)](https://github.com/filimonovadm/donation-payments/actions/workflows/ci.yml)
+[![Chaos](https://github.com/filimonovadm/donation-payments/actions/workflows/chaos.yml/badge.svg)](https://github.com/filimonovadm/donation-payments/actions/workflows/chaos.yml)
 [![Zone drain](https://github.com/filimonovadm/donation-payments/actions/workflows/zone-drain.yml/badge.svg)](https://github.com/filimonovadm/donation-payments/actions/workflows/zone-drain.yml)
 ![Go](https://img.shields.io/github/go-mod/go-version/filimonovadm/donation-payments)
 ![Kubernetes](https://img.shields.io/badge/Kubernetes-3%20zones-326CE5?logo=kubernetes&logoColor=white)
@@ -19,6 +20,12 @@ I designed this system and built it end to end: API, data model, queueing, failu
 - **20× traffic peak** (5 → 100 requests/s): p95 under 4 ms, 0 errors. The peak becomes a queue, not an outage.
 - **A whole availability zone drained at the peak** in Kubernetes: 0 failed requests out of ~10,400. Runs in CI on every change to the cluster setup.
 - **Every safeguard is tested by breaking it**: remove the unique index, the PDB or the signature check, and a test or a check goes red.
+
+![A chaos run on the Grafana dashboard](docs/images/chaos.gif)
+
+*Five minutes of a chaos run (400 donations, half the provider answers lost). Clients send a burst; workers stop; Postgres goes
+down and the API returns 5xx while clients retry; the queue grows, then drains as webhooks, workers and reconciliation settle
+every donation. All 7 checks passed: no duplicates, nothing lost, every status matches the provider.*
 
 ## The problem
 
@@ -266,10 +273,17 @@ Integration tests run in their own database (`donation_test`, recreated with all
 so they can run next to the live stack. The key tests were checked against deliberately broken code: remove the protection,
 the test fails.
 
-**CI** ([`.github/workflows`](.github/workflows)): every push and pull request runs gofmt, `go vet`, all tests with `-race`
-against real Postgres and NATS, and the image build. A run with skipped tests fails: integration tests skip themselves without
-a database, and a green run that tested nothing is worse than a red one. A second workflow brings the system up in kind inside
-the runner and drains a zone at the peak; it runs on demand and when the Kubernetes setup changes. Actions are pinned to commit SHAs.
+**CI** ([`.github/workflows`](.github/workflows)), all results public in the Actions tab:
+
+| Workflow | When | What |
+|---|---|---|
+| CI | every push and pull request | gofmt, `go vet`, `govulncheck`, all tests with `-race` against real Postgres and NATS, image build, `trivy` image scan |
+| Chaos | payment path changes, weekly, on demand | the compose stack and `scripts/chaos.py` with 1,000 donations |
+| Zone drain | Kubernetes setup changes, on demand | kind with three zones, zone-a drained at the 20× peak |
+
+A run with skipped tests fails: integration tests skip themselves without a database, and a green run that tested nothing
+is worse than a red one. `govulncheck` fails only on vulnerabilities our code can reach; on its first run it found 15 in the
+Go standard library and `trivy` found one in a NATS dependency, fixed by updating Go and the module. Actions are pinned to commit SHAs.
 
 ## Trade-offs
 
@@ -306,7 +320,7 @@ the runner and drains a zone at the peak; it runs on demand and when the Kuberne
 | `migrations` | SQL schema |
 | `scripts/chaos.py` | chaos check |
 | `load/donations.js` | k6 load test |
-| `.github/workflows` | CI (lint, tests, image) and the zone drain in kind |
+| `.github/workflows` | CI (lint, tests, vulnerability scans, image), chaos check, zone drain in kind |
 | `deploy/k8s`, `deploy/kind` | Kubernetes manifests (kustomize) and the 3-zone kind cluster |
 | `deploy/prometheus`, `deploy/grafana` | Prometheus config, Grafana provisioning and dashboard |
 | `scripts/k8s-up.sh`, `scripts/zone-drain.sh` | bring up kind, drain a zone under load |
