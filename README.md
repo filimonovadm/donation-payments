@@ -26,9 +26,8 @@ how it survives a peak and a zone loss, and what adopting it with another provid
 
 ![A chaos run on the Grafana dashboard](docs/images/chaos.gif)
 
-*Five minutes of a chaos run (400 donations, half the provider answers lost). Clients send a burst; workers stop; Postgres goes
-down and the API returns 5xx while clients retry; the queue grows, then drains as webhooks, workers and reconciliation settle
-every donation. All 7 checks passed: no duplicates, nothing lost, every status matches the provider.*
+*A chaos run, 400 donations, on the "Chaos run" dashboard. The provider loses half of its answers; workers stop; Postgres goes down
+and clients retry with the same key; the queue then drains to zero. All 7 checks pass: no double charge, nothing lost.*
 
 ## The problem
 
