@@ -91,6 +91,32 @@ jobs:
           docker run --rm -v "$PWD/deploy/prometheus:/etc/prometheus" -w /etc/prometheus --entrypoint promtool \
             prom/prometheus:v3.5.0 test rules alerts_test.yml
 
+  # The Helm chart: lint, render the kind and the production-like setups,
+  # and make sure it refuses to install without secrets.
+  helm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      CHART: deploy/helm/donation-payments
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: helm version
+      - name: helm lint
+        run: helm lint "$CHART" --strict -f "$CHART/values-kind.yaml"
+      - name: render for kind
+        run: helm template donations "$CHART" -f "$CHART/values-kind.yaml" > /dev/null
+      - name: render for production (managed database, existing secret, no mock provider)
+        run: |
+          helm template donations "$CHART" --set secrets.existingSecret=donation-secrets \
+            --set postgres.enabled=false --set nats.enabled=false --set database.host=db.example.internal > out.yaml
+          if grep -qE "name: (postgres|nats|provider)$" out.yaml; then echo "in-cluster state rendered"; exit 1; fi
+          if grep -q "^kind: Secret" out.yaml; then echo "chart made a Secret despite existingSecret"; exit 1; fi
+      - name: refuses to install without secrets
+        run: |
+          if helm template donations "$CHART" > /dev/null 2>&1; then
+            echo "rendered without secrets"; exit 1
+          fi
+
   image:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

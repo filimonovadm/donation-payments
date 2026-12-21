@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - deploy/k8s/**
+      - deploy/helm/**
       - deploy/kind/**
       - scripts/k8s-up.sh
       - scripts/zone-drain.sh

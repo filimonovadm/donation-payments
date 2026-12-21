@@ -27,11 +27,13 @@ if ! $K -n kube-system get deployment metrics-server -o jsonpath='{.spec.templat
     -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
 fi
 
-echo "--- app"
-$K apply -f deploy/k8s/namespace.yaml
+echo "--- app (Helm chart deploy/helm/donation-payments)"
+$K create namespace donations --dry-run=client -o yaml | $K apply -f - >/dev/null
 # Postgres applies these on its first start (empty volume), as in compose.
+# Helm cannot read files outside the chart, so the ConfigMap is made here.
 $K -n donations create configmap migrations --from-file=migrations/ --dry-run=client -o yaml | $K apply -f -
-$K apply -k deploy/k8s
+helm upgrade --install donations deploy/helm/donation-payments --kube-context "kind-$CLUSTER" \
+  -n donations -f deploy/helm/donation-payments/values-kind.yaml --wait --timeout 5m
 # The image tag stays "dev": restart so pods pick up a rebuilt image.
 $K -n donations rollout restart deployment/api deployment/worker statefulset/provider >/dev/null
 

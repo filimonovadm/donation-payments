@@ -120,7 +120,7 @@ In Kubernetes, the API and the workers run one replica per zone (`topologySpread
 readiness probes and a `preStop` delay so a pod leaves the load balancer before it stops. Draining a whole zone at the peak
 of the load test: **0 failed requests out of ~10,400**, every donation stored once and settled. The same setup with one replica
 and no PDB loses 64.5% of requests: the safeguards are what make the difference.
-→ [`deploy/k8s`](../deploy/k8s), [`scripts/zone-drain.sh`](../scripts/zone-drain.sh)
+→ [Helm chart](../deploy/helm/donation-payments), [`scripts/zone-drain.sh`](../scripts/zone-drain.sh)
 
 ### How does it deploy without downtime?
 

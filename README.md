@@ -323,12 +323,24 @@ python3 scripts/chaos.py                                                # the fu
 docker compose --profile load run --rm k6                               # the load test (~3 min)
 ```
 
-In Kubernetes (needs [kind](https://kind.sigs.k8s.io) and kubectl):
+In Kubernetes (needs [kind](https://kind.sigs.k8s.io), kubectl and Helm):
 
 ```bash
-scripts/k8s-up.sh                   # cluster with zone-a/b/c, image, metrics-server, the whole system
+scripts/k8s-up.sh                   # cluster with zone-a/b/c, image, metrics-server, the Helm release
 scripts/zone-drain.sh               # drain zone-a under the 20x peak and check (~5 min)
 kind delete cluster --name donations
+```
+
+The Helm chart ([`deploy/helm/donation-payments`](deploy/helm/donation-payments)) installs the same way into any cluster.
+Its defaults are production-shaped: no passwords in values (it refuses to install without them, or takes an existing Secret
+from External Secrets or Vault), and Postgres, NATS and the mock provider can each be switched off in favour of managed services:
+
+```bash
+helm install donations deploy/helm/donation-payments -n donations \
+  --set secrets.existingSecret=donation-secrets \
+  --set postgres.enabled=false --set database.host=<managed-postgres-endpoint> --set database.sslmode=require \
+  --set nats.enabled=false --set natsUrl=nats://<jetstream-cluster>:4222 \
+  --set providerUrl=https://<payment-provider>
 ```
 
 Every setting is listed in [`.env.example`](.env.example).
@@ -351,7 +363,7 @@ the test fails.
 
 | Workflow | When | What |
 |---|---|---|
-| CI | every push and pull request | gofmt, `go vet`, `govulncheck`, all tests with `-race` against real Postgres and NATS, alert rule tests (`promtool`), image build, `trivy` image scan |
+| CI | every push and pull request | gofmt, `go vet`, `govulncheck`, all tests with `-race` against real Postgres and NATS, alert rule tests (`promtool`), Helm chart lint and render, image build, `trivy` image scan |
 | Chaos | payment path changes, weekly, on demand | the compose stack and `scripts/chaos.py` with 1,000 donations |
 | Zone drain | Kubernetes setup changes, on demand | kind with three zones, zone-a drained at the 20× peak |
 
@@ -395,7 +407,8 @@ Go standard library and `trivy` found one in a NATS dependency, fixed by updatin
 | `scripts/chaos.py` | chaos check |
 | `load/donations.js` | k6 load test |
 | `.github/workflows` | CI (lint, tests, vulnerability scans, image), chaos check, zone drain in kind |
-| `deploy/k8s`, `deploy/kind` | Kubernetes manifests (kustomize) and the 3-zone kind cluster |
+| `deploy/helm/donation-payments` | Helm chart: API, workers, PDB, HPA, zone spread; in-cluster Postgres, NATS and mock provider, each optional |
+| `deploy/kind` | the 3-zone kind cluster |
 | `docs/runbooks.md`, `docs/postmortems.md` | what to do for each alert; problems found and how they were fixed |
 | `deploy/prometheus`, `deploy/grafana` | Prometheus config, alert rules and their tests, Grafana provisioning and dashboards |
 | `scripts/k8s-up.sh`, `scripts/zone-drain.sh` | bring up kind, drain a zone under load |
