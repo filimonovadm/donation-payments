@@ -120,25 +120,30 @@ sequenceDiagram
     D->>A: donate 25 USD, with a unique request key
     A->>DB: save the donation "in progress" and its payment task, together
     A-->>D: accepted, status "in progress"
+    D->>A: every 2 s: what is the status?
+    A->>DB: read the status
+    A-->>D: still "in progress"
     A->>Q: pass the payment task on
     Q->>W: next task
     W->>P: charge the card, with the same request key
     P-->>W: paid, or declined by the bank
-    W->>DB: status "succeeded" or "failed"
-    D->>A: what is the status? (asks again until it is final)
-    A-->>D: succeeded: thank you · failed: declined by the bank
+    W->>DB: write the result: "succeeded" or "failed"
+    D->>A: 2 s later: what is the status?
+    A->>DB: read the status
+    A-->>D: "succeeded": thank you · "failed": declined by the bank
 ```
 
-The answer at step 3 means "accepted", not "paid": the payment happens behind the queue, and the widget learns the result at
-steps 9–10. A bank decline is final and shown to the donor.
+The answer at step 3 means "accepted", not "paid". The worker does not report back to the API: it writes the result to the
+database (step 11), and the widget, which asks every couple of seconds from step 3 on, finds it there on its next question
+(steps 12–14), shows it and stops asking. A bank decline is final.
 
 **When something goes wrong:**
 
 | What goes wrong | What the system does | What the donor sees |
 |---|---|---|
 | The widget sends step 1 again (lost answer, double click) | The same request key returns the same donation; nothing new is saved | the same donation, charged once |
-| The provider is unavailable at step 6 (error, no connection) | The worker tries again later, with growing pauses. After 5 failures in a row it stops taking tasks for 30 s (circuit breaker): they wait in the queue instead of failing | "in progress" a little longer |
-| No answer at step 7 in time: the card may or may not be charged | The status becomes "unknown" and the card is **not** charged again. The provider's notification (webhook) or the check below gives the result | "in progress", then the result |
+| The provider is unavailable at step 9 (error, no connection) | The worker tries again later, with growing pauses. After 5 failures in a row it stops taking tasks for 30 s (circuit breaker): they wait in the queue instead of failing | "in progress" a little longer |
+| No answer at step 10 in time: the card may or may not be charged | The status becomes "unknown" and the card is **not** charged again. The provider's notification (webhook) or the check below gives the result | "in progress", then the result |
 | The provider sends its notification (webhook), maybe late or twice | The API checks its signature, stores it once by event ID and sets the status; a second copy changes nothing | the result |
 | A task is lost or runs out of retries | Every minute a check (reconciliation) asks the provider about unknown and stuck donations, then sets the status or sends the task again | the result, later |
 | The worker and a webhook report at the same time | The status is checked and changed in one database step, so the first final answer wins | one result |
