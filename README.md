@@ -167,10 +167,11 @@ always arrived before the worker's timeout; delaying webhooks made it fail as it
 It also found a design flaw: a worker with an open circuit breaker kept taking tasks and failing them, which burned retry attempts.
 Pausing the consumer while the breaker is open cut retries from 8,086 to 361 in the same scenario.
 
-![Grafana during a chaos run](docs/images/grafana-chaos.png)
+![Business view of a chaos run](docs/images/grafana-chaos.png)
 
-*A shorter run (300 donations, same faults). The 5xx spike is Postgres being down; breakers open and close per worker;
-webhooks and the worker share the settling; the queue empties in about four minutes.*
+*The business dashboard after a shorter run (400 donations, same faults). The counts at the top come straight from the database:
+every donation ended succeeded or declined, none is still in progress. The orange spike is the 10 seconds Postgres was down:
+the widget retried with the same key, so no donor was charged twice.*
 
 ### Load: a 20× peak
 
@@ -189,10 +190,10 @@ the peak turns into a queue, not into errors. The worker is the bottleneck (abou
 and scales out with no code change. In Kubernetes it should scale on queue lag, not CPU: it spends its time waiting for the provider.
 All numbers come from one laptop and a mock provider: they show where the limits are and how the system scales, not production capacity.
 
-![Grafana during the load test](docs/images/grafana-load.png)
+![Business view of the 20x peak](docs/images/grafana-load.png)
 
-*The 20× peak with one worker: requests jump to ~110/s while API p95 stays at a few milliseconds; the queue grows to ~7,000
-and the worker drains it at a steady ~18/s. No 5xx, no retries.*
+*The 20× peak with one worker. Donors see no difference: confirmation in about 5 ms throughout. Payments pile up while the
+peak lasts (~7,000 in progress) and one worker clears them at a steady ~18 per second; every one of the 9,449 succeeded.*
 
 ### Zone loss: drain a zone at the peak
 
@@ -214,7 +215,14 @@ The check was run against a broken setup too: one API replica pinned to zone-a a
 
 ## Observability
 
-Prometheus scrapes the API and every worker replica; Grafana comes up with a provisioned dashboard.
+Prometheus scrapes the API and every worker replica; Grafana comes up with three provisioned dashboards:
+
+| Dashboard | For | Shows |
+|---|---|---|
+| **Donations: business view** (home) | a fundraising or product team | donations received, payments succeeded, declined, still in progress (exact counts from the database), donor wait time, payments in progress |
+| **Chaos run** | anyone watching a failure | four questions: are donations accepted, how much work waits, who settles donations, what the provider did |
+| **Donations** | engineers on call | everything below |
+
 
 - **SLI:** the share of donations that succeeded, from `donation_status_changes_total{status, source}`, not from CPU or HTTP codes.
   `source` shows what settled each donation: the worker, a webhook or reconciliation.
@@ -247,7 +255,7 @@ Send the same command twice: the second answer is `200` with the same `id`. Then
 | Service | Address |
 |---|---|
 | API | http://localhost:8080 |
-| Grafana (dashboard "Donations", no login to view) | http://localhost:3000 |
+| Grafana (business view on the home page, no login to view) | http://localhost:3000 |
 | Prometheus | http://localhost:9090 |
 | Mock provider | http://localhost:8091 (`GET /charges` lists every charge) |
 | NATS monitoring | http://localhost:8222 |
@@ -311,7 +319,7 @@ Go standard library and `trivy` found one in a NATS dependency, fixed by updatin
   (`docker compose exec -T postgres psql -U donation -d donation < migrations/00N_*.sql`). A real deployment needs a migration tool.
 - **The API's HPA scales on CPU.** It is enough for a handler that only writes to Postgres; the worker should scale on
   queue lag, which needs KEDA or a custom metrics adapter and is not set up here.
-- **Local defaults.** The database password and the webhook secret in `docker-compose.yml` are local defaults for the stack;
+- **Local defaults.** The database password (also in the Grafana data source) and the webhook secret in `docker-compose.yml` are local defaults for the stack;
   real values belong in a secret store.
 
 ## Layout
