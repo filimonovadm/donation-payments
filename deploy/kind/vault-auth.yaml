@@ -1,0 +1,51 @@
+# What the cluster needs from its side to use a Vault that runs outside it,
+# as a company's Vault does. scripts/k8s-up.sh applies this file.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: vault
+---
+# A name inside the cluster for the outside Vault: http://vault.vault.svc:8200.
+# No selector: the script points it at the Vault container's address with
+# an EndpointSlice. In a company this is an ExternalName Service to
+# vault.company.internal, or the SecretStore uses that address directly.
+apiVersion: v1
+kind: Service
+metadata:
+  name: vault
+  namespace: vault
+spec:
+  ports: [{name: http, port: 8200}]
+---
+# Vault checks the tokens it is given by asking the Kubernetes API
+# (TokenReview). Outside the cluster it has no identity of its own, so it
+# uses this account, allowed to review tokens and nothing else.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vault-auth
+  namespace: vault
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: vault-auth-token-review
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: vault-auth
+    namespace: vault
+---
+# A long-lived token for vault-auth, handed to Vault as token_reviewer_jwt.
+# It only lets Vault ask "is this token real, whose is it?".
+apiVersion: v1
+kind: Secret
+metadata:
+  name: vault-auth-token
+  namespace: vault
+  annotations:
+    kubernetes.io/service-account.name: vault-auth
+type: kubernetes.io/service-account-token

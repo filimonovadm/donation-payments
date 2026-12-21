@@ -146,7 +146,7 @@ flowchart TB
     subgraph platform ["Platform: provided once, shared by all teams"]
         direction LR
         k8s["Kubernetes<br/>nodes in 3 zones"]
-        store[("Secret store<br/>Vault · AWS Secrets Manager<br/>Yandex Lockbox")]
+        store[("Secret store, outside the cluster<br/>Vault · AWS Secrets Manager<br/>Yandex Lockbox")]
         eso["External Secrets<br/>Operator"]
         sstore["SecretStore<br/>where the store is, how to log in"]
         mon["Prometheus + Grafana<br/>Alertmanager"]
@@ -209,8 +209,11 @@ What was checked on the running cluster:
 | Vault is down | the Secret keeps its last value; pods restart and payments go through |
 | Vault comes back empty | the Secret is not wiped; the error is visible on the `ExternalSecret` |
 
-Locally Vault runs in dev mode (in memory, one pod): the passwords and its root token are generated once into a git-ignored
-file and written to Vault on every run. Vault is under the BSL licence; [OpenBao](https://openbao.org), its open-source fork, works the same here.
+Locally Vault runs **outside the cluster**, as a company's Vault does: a container next to the kind nodes, in dev mode (in memory).
+To check tokens from outside, Vault gets the API address, the cluster's CA certificate and a token of a service account that may
+only call TokenReview ([`deploy/kind/vault-auth.yaml`](deploy/kind/vault-auth.yaml)); inside the cluster it is reached as
+`vault.vault.svc`, a Service pointing at the outside address. The passwords and Vault's root token are generated once
+into a git-ignored file and written to Vault on every run. Vault is under the BSL licence; [OpenBao](https://openbao.org), its open-source fork, works the same here.
 
 **Plugging it into a company.** Copy [`values-production.example.yaml`](deploy/helm/donation-payments/values-production.example.yaml),
 fill in a handful of values; nothing in the templates or the code changes:
@@ -218,7 +221,7 @@ fill in a handful of values; nothing in the templates or the code changes:
 | Piece | Here | In a company | What to change |
 |---|---|---|---|
 | Kubernetes | kind, three nodes labelled as zones | EKS, GKE, Yandex Managed Kubernetes: nodes carry `topology.kubernetes.io/zone` already | nothing |
-| Secrets | Vault in dev mode in the cluster | the company's Vault, AWS Secrets Manager, Yandex Lockbox | a `ClusterSecretStore` from the platform team; `externalSecret.secretStoreRef`, `remotePath` |
+| Secrets | Vault in dev mode, a container outside the cluster | the company's Vault, AWS Secrets Manager, Yandex Lockbox | a `ClusterSecretStore` from the platform team; `externalSecret.secretStoreRef`, `remotePath` |
 | Database | Postgres StatefulSet in one zone | managed Postgres with replicas across zones | `postgres.enabled=false`, `database.host`, `sslmode=require` |
 | Queue | one NATS pod | 3-node JetStream cluster, R3 streams | `nats.enabled=false`, `natsUrl` |
 | Payment provider | mock with injected faults | the provider's test mode, then live | `providerUrl`, and a client for its API ([one interface](internal/payment/processor.go)) |
@@ -419,11 +422,11 @@ In Kubernetes (needs [kind](https://kind.sigs.k8s.io), kubectl and Helm):
 ```bash
 scripts/k8s-up.sh                   # cluster with zone-a/b/c, image, metrics-server, the Helm release
 scripts/zone-drain.sh               # drain zone-a under the 20x peak and check (~5 min)
-kind delete cluster --name donations
+kind delete cluster --name donations && docker rm -f donations-vault
 ```
 
-`k8s-up.sh` also installs Vault and External Secrets Operator into the cluster and keeps the generated passwords in the
-git-ignored `.kind-secrets`. To install into another cluster, see [how it fits into a company](#infrastructure-how-it-fits-into-a-company):
+`k8s-up.sh` also starts Vault next to the cluster (container `donations-vault`, UI on http://localhost:8200), installs
+External Secrets Operator into it and keeps the generated passwords and Vault's token in the git-ignored `.kind-secrets`. To install into another cluster, see [how it fits into a company](#infrastructure-how-it-fits-into-a-company):
 
 ```bash
 helm install donations deploy/helm/donation-payments -n donations -f values-production.yaml
@@ -494,7 +497,7 @@ Go standard library and `trivy` found one in a NATS dependency, fixed by updatin
 | `load/donations.js` | k6 load test |
 | `.github/workflows` | CI (lint, tests, vulnerability scans, image), chaos check, zone drain in kind |
 | `deploy/helm/donation-payments` | Helm chart: API, workers, PDB, HPA, zone spread; in-cluster Postgres, NATS and mock provider, each optional |
-| `deploy/kind` | the 3-zone kind cluster, Vault settings, the SecretStore, the k6 job for the zone drain |
+| `deploy/kind` | the 3-zone kind cluster, the cluster side of the outside Vault, the SecretStore, the k6 job for the zone drain |
 | `docs/runbooks.md`, `docs/postmortems.md` | what to do for each alert; problems found and how they were fixed |
 | `deploy/prometheus`, `deploy/grafana` | Prometheus config, alert rules and their tests, Grafana provisioning and dashboards |
 | `scripts/k8s-up.sh`, `scripts/zone-drain.sh` | bring up kind, drain a zone under load |

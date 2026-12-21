@@ -52,3 +52,5 @@ jobs:
           kubectl --context kind-donations -n donations get pods -o wide
           kubectl --context kind-donations -n donations get events --sort-by=.lastTimestamp | tail -40
           kubectl --context kind-donations -n donations logs job/k6-load --tail=60 || true
+          kubectl --context kind-donations -n donations get externalsecret,secretstore || true
+          docker logs donations-vault --tail=30 || true

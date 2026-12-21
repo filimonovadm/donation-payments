@@ -164,7 +164,7 @@ in one transaction, so an event is never recorded without its effect. → [`inte
 ### What about card data and secrets?
 
 Card data never touches this system: donations hold an amount, a currency and a campaign; provider events hold the provider's charge ID.
-No password is in the repository or the Helm chart. In Kubernetes they live in a secret store (Vault in the local cluster)
+No password is in the repository or the Helm chart. In Kubernetes they live in a secret store outside the cluster (locally, a Vault container next to it)
 and reach the pods through External Secrets Operator, which logs in with a short-lived service account token and may read one
 path only; another service account, another path or a token for another audience is refused. When Vault is down, the pods keep
 the last values and keep taking payments. Moving to a company's Vault, AWS Secrets Manager or Yandex Lockbox changes one

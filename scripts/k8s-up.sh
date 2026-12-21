@@ -3,7 +3,7 @@
 # Safe to run again: it only creates what is missing and applies changes.
 #
 #   scripts/k8s-up.sh
-#   kind delete cluster --name donations     # to remove it all
+#   kind delete cluster --name donations && docker rm -f donations-vault   # to remove it all
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -43,21 +43,52 @@ fi
 # shellcheck disable=SC1091
 source .kind-secrets
 
-echo "--- Vault (dev mode) and External Secrets Operator"
-helm upgrade --install vault vault --repo https://helm.releases.hashicorp.com --version 0.35.0 \
-  --kube-context "kind-$CLUSTER" -n vault --create-namespace -f deploy/kind/vault-values.yaml \
-  --set server.dev.devRootToken="$VAULT_ROOT_TOKEN" --wait --timeout 5m >/dev/null
+# Vault runs outside the cluster, as a company's Vault does: a container on
+# kind's Docker network, dev mode (in memory, unsealed). Only the UI port is
+# published, on localhost. kind delete cluster does not remove it:
+#   docker rm -f donations-vault
+echo "--- Vault (dev mode, outside the cluster)"
+if [ -z "$(docker ps -q -f name=^donations-vault$)" ]; then
+  docker rm -f donations-vault >/dev/null 2>&1 || true
+  docker run -d --name donations-vault --network kind --cap-add=IPC_LOCK -p 127.0.0.1:8200:8200 \
+    -e VAULT_DEV_ROOT_TOKEN_ID="$VAULT_ROOT_TOKEN" -e VAULT_DEV_LISTEN_ADDRESS=0.0.0.0:8200 \
+    hashicorp/vault:2.2.2 >/dev/null
+fi
+vault() { docker exec -i -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN="$VAULT_ROOT_TOKEN" donations-vault vault "$@"; }
+until vault status >/dev/null 2>&1; do sleep 1; done
+
+echo "--- cluster side: a name for Vault, a token reviewer account"
+$K apply -f deploy/kind/vault-auth.yaml >/dev/null
+vault_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' donations-vault)
+$K apply -f - >/dev/null <<SLICE
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: vault-outside
+  namespace: vault
+  labels: {kubernetes.io/service-name: vault}
+addressType: IPv4
+ports: [{name: http, port: 8200}]
+endpoints: [{addresses: ["$vault_ip"]}]
+SLICE
+until $K -n vault get secret vault-auth-token -o jsonpath='{.data.token}' | grep -q .; do sleep 1; done
+
+echo "--- External Secrets Operator"
 helm upgrade --install external-secrets external-secrets --repo https://charts.external-secrets.io --version 3.0.0 \
   --kube-context "kind-$CLUSTER" -n external-secrets --create-namespace --wait --timeout 5m >/dev/null
 
-vault() { $K -n vault exec -i vault-0 -- env VAULT_TOKEN="$VAULT_ROOT_TOKEN" vault "$@"; }
 echo "--- Vault: secret, read-only policy, Kubernetes login for the donations namespace"
 vault kv put secret/donations db-password="$DB_PASSWORD" webhook-secret="$WEBHOOK_SECRET" >/dev/null
 vault policy write donations-read - >/dev/null <<'POLICY'
 path "secret/data/donations" { capabilities = ["read"] }
 POLICY
 vault auth list | grep -q '^kubernetes/' || vault auth enable kubernetes >/dev/null
-vault write auth/kubernetes/config kubernetes_host=https://kubernetes.default.svc >/dev/null
+# Outside the cluster Vault needs three things to check a token: where the
+# API is, its CA certificate, and a token allowed to call TokenReview.
+$K -n vault get configmap kube-root-ca.crt -o jsonpath='{.data.ca\.crt}' |
+  vault write auth/kubernetes/config kubernetes_host="https://$CLUSTER-control-plane:6443" \
+  kubernetes_ca_cert=- disable_local_ca_jwt=true \
+  token_reviewer_jwt="$($K -n vault get secret vault-auth-token -o jsonpath='{.data.token}' | base64 -d)" >/dev/null
 vault write auth/kubernetes/role/donations \
   bound_service_account_names=vault-reader bound_service_account_namespaces=donations \
   audience=vault policies=donations-read ttl=15m >/dev/null
