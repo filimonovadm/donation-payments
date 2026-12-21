@@ -16,8 +16,7 @@ spec:
         prometheus.io/port: "9100"
     spec:
       {{- include "dp.zoneSpread" (dict "root" . "app" "worker") | nindent 6 }}
-      # On SIGTERM the worker finishes its batch and hands the rest back to
-      # the queue; a charge may take up to CHARGE_TIMEOUT (10 s).
+      # Covers one batch; a charge may take CHARGE_TIMEOUT (10 s).
       terminationGracePeriodSeconds: 30
       containers:
         - name: worker

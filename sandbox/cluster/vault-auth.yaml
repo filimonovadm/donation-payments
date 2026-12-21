@@ -1,14 +1,10 @@
-# What the cluster needs from its side to use a Vault that runs outside it,
-# as a company's Vault does (here the donations-vault container, which pods
-# reach by name). sandbox/cluster/up.sh applies this file.
+# Lets a Vault outside the cluster check service account tokens.
 apiVersion: v1
 kind: Namespace
 metadata:
   name: vault
 ---
-# Vault checks the tokens it is given by asking the Kubernetes API
-# (TokenReview). Outside the cluster it has no identity of its own, so it
-# uses this account, allowed to review tokens and nothing else.
+# May call TokenReview and nothing else.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -28,8 +24,7 @@ subjects:
     name: vault-auth
     namespace: vault
 ---
-# A long-lived token for vault-auth, handed to Vault as token_reviewer_jwt.
-# It only lets Vault ask "is this token real, whose is it?".
+# Long-lived token, handed to Vault as token_reviewer_jwt.
 apiVersion: v1
 kind: Secret
 metadata:

@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
-# Layer 3: the cluster and the platform pieces inside it.
-#   kind cluster with three zones, metrics-server (HPA), the Prometheus agent,
-#   External Secrets Operator, the account Vault uses to check tokens, and the
-#   SecretStore for the donations namespace.
-# Safe to run again.
+# kind with three zones, metrics-server, the metrics agent, ESO, Vault access.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -17,7 +13,6 @@ fi
 
 echo "--- metrics-server (for the HPA)"
 $K apply -f "$METRICS_SERVER" >/dev/null
-# kind's kubelets use self-signed certificates.
 if ! $K -n kube-system get deployment metrics-server -o jsonpath='{.spec.template.spec.containers[0].args}' | grep -q kubelet-insecure-tls; then
   $K -n kube-system patch deployment metrics-server --type=json \
     -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'

@@ -24,11 +24,8 @@ topologySpreadConstraints:
     whenUnsatisfiable: DoNotSchedule
     labelSelector:
       matchLabels: {app: {{ .app }}}
-    # Count only pods of the same revision. Without it, a rolling update
-    # places new pods around old ones that are about to go, and the
-    # spread is lost once they are gone.
+    # Same revision only, or the spread is lost after a rolling update.
     matchLabelKeys: [pod-template-hash]
-    # A drained (cordoned) node does not count as a zone to fill;
-    # otherwise an evicted pod would wait for it and stay Pending.
+    # A cordoned node is not a zone to fill.
     nodeTaintsPolicy: Honor
 {{- end }}

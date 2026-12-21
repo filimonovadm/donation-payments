@@ -1,16 +1,8 @@
-# Alerts on what matters for payments: donors charged, payments stuck,
-# safety nets firing more than they should. Tested by alerts_test.yml:
-#   promtool test rules sandbox/infra/monitoring/alerts_test.yml
-#
-# severity: page = wake someone up, money or donations are at risk now;
-#           ticket = look at it today, nothing is lost yet.
-# Thresholds are starting points, to be tuned on real traffic.
+# page: money at risk now; ticket: look today. Tests: alerts_test.yml.
 groups:
   - name: donations
     rules:
-      # The SLI. Card declines count as failed here; a production SLO would
-      # leave out declines with a reason label. The traffic guard keeps a
-      # quiet night (two donations, one declined) from paging anyone.
+      # The traffic guard keeps a quiet night from paging anyone.
       - alert: DonationSuccessRateLow
         expr: |
           sum(rate(donation_status_changes_total{status="succeeded"}[10m]))
@@ -24,8 +16,6 @@ groups:
           description: "Donors are being turned away. Check provider calls by result and the circuit breaker on the dashboard."
           runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#donationsuccessratelow"
 
-      # Payment tasks pile up in the outbox: the relay cannot publish to the
-      # queue (NATS down). Donations are still accepted, but no payment moves.
       - alert: OutboxNotPublishing
         expr: max(outbox_backlog{job="api"}) > 0
         for: 2m
@@ -36,9 +26,7 @@ groups:
           description: "The relay cannot publish to NATS. Donations are accepted, payments do not start."
           runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#outboxnotpublishing"
 
-      # The queue is not draining: workers are down, too few, or blocked.
-      # A peak is fine (one worker clears 7,000 tasks in ~7 minutes); a queue
-      # that stays high for 15 minutes is not.
+      # A peak is fine; a queue that never drops for 15 minutes is not.
       - alert: PaymentQueueNotDraining
         expr: min_over_time(max(queue_pending_tasks{job="worker"})[15m:1m]) > 1000
         for: 5m
@@ -71,8 +59,6 @@ groups:
           description: "Usually the database. Clients retry with the same key, but donors wait or give up."
           runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#donationapierrors"
 
-      # Open or half-open in every minute for 10 minutes: the provider is
-      # down or failing, not a short blip.
       - alert: PaymentProviderUnavailable
         expr: max_over_time(circuit_breaker_state{job="worker"}[1m]) >= 1
         for: 10m
@@ -83,8 +69,6 @@ groups:
           description: "The payment provider is failing. Donations wait as pending; check the provider's status page."
           runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#paymentproviderunavailable"
 
-      # A task used up all retries. Not lost: reconciliation picks the
-      # donation up later. But it means a long outage or a bug.
       - alert: PaymentRetriesExhausted
         expr: sum(increase(task_give_ups_total[15m])) > 0
         labels:
@@ -94,8 +78,6 @@ groups:
           description: "Their donations stay pending until reconciliation settles them. Look for the cause in the worker log."
           runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#paymentretriesexhausted"
 
-      # Reconciliation is the safety net. If it settles a large share of
-      # donations, the main path (worker, webhooks) is losing something.
       - alert: ReconciliationSettlingTooMuch
         expr: |
           sum(rate(donation_status_changes_total{source="reconciler", status=~"succeeded|failed"}[30m]))

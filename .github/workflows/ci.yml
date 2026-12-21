@@ -9,7 +9,6 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same branch cancels the run that is still going.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -33,13 +32,13 @@ jobs:
       TEST_DATABASE_URL: postgres://donation:donation-dev@localhost:5432/donation?sslmode=disable
       TEST_NATS_URL: nats://localhost:4222
     steps:
-      # Actions are pinned to a commit: a tag can be moved to other code.
+      # Pinned to a commit: a tag can be moved.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
-      # Service containers cannot be given arguments, and NATS needs -js.
+      # Service containers take no arguments, and NATS needs -js.
       - name: Start NATS with JetStream
         run: |
           docker run -d --name nats -p 4222:4222 -p 8222:8222 nats:2.11-alpine -js -m 8222
@@ -58,8 +57,7 @@ jobs:
       - name: go vet
         run: go vet ./...
 
-      # Fails only on vulnerabilities our code can actually reach,
-      # in dependencies and in the Go standard library.
+      # Fails only on vulnerabilities our code can reach.
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
@@ -68,15 +66,12 @@ jobs:
           set -o pipefail
           go test ./... -race -count=1 -v 2>&1 | tee test.log | grep -E '^(ok|FAIL|---)' | grep -v -- '--- PASS'
 
-      # Integration tests skip themselves when the database or NATS is not
-      # configured. Here that would be a green run that tested nothing.
+      # A skipped integration test would be a green run that tested nothing.
       - name: No skipped tests
         run: |
           if grep -E -- '--- SKIP' test.log; then echo "tests were skipped"; exit 1; fi
           echo "$(grep -c -- '--- PASS' test.log) tests passed, none skipped"
 
-  # Prometheus config and alert rules: syntax, then unit tests that each
-  # alert fires on its problem and stays quiet on look-alike normal traffic.
   alerts:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -91,7 +86,6 @@ jobs:
           docker run --rm -v "$PWD/sandbox/infra/monitoring:/etc/prometheus" -w /etc/prometheus --entrypoint promtool \
             prom/prometheus:v3.5.0 test rules alerts_test.yml
 
-  # The Helm chart: lint, render, and make sure it never carries a password.
   helm:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -109,7 +103,6 @@ jobs:
       - name: no passwords in the chart
         run: |
           if grep -h "^kind: Secret$" chart.yaml; then echo "the chart renders a Secret"; exit 1; fi
-          # A key named like a password with a literal value; comments are skipped.
           if grep -rniE "password: *[^ {]|secret: *['\"]?[a-z0-9]{8}" "$CHART" | grep -vE '^[^:]+:[0-9]+: *#'; then
             echo "a value looks like a password"; exit 1
           fi
@@ -123,8 +116,7 @@ jobs:
         run: docker build -t donation-payments:ci .
       - name: Image size
         run: docker image ls donation-payments:ci --format '{{.Repository}}:{{.Tag}} {{.Size}}'
-      # Known HIGH and CRITICAL vulnerabilities in the image (OS packages and
-      # the Go binaries) that already have a fix fail the build.
+      # Fixable HIGH and CRITICAL vulnerabilities fail the build.
       - name: Scan the image (trivy)
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 \

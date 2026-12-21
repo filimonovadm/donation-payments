@@ -1,14 +1,10 @@
-# Local Kubernetes with three emulated availability zones.
-#   kind create cluster --config sandbox/cluster/kind.yaml (sandbox/cluster/up.sh)
-# Each worker node carries the standard zone label, so topology spread,
-# PDBs and "drain a zone" behave as they would across real zones.
+# Three workers, each in its own emulated zone.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: donations
 nodes:
   - role: control-plane
-    # The API's NodePort, on the host as localhost:8080: plays the company's
-    # load balancer in front of the cluster.
+    # The API's NodePort as localhost:8080.
     extraPortMappings:
       - containerPort: 30080
         hostPort: 8080

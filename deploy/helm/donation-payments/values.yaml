@@ -1,14 +1,11 @@
-# donation-payments only: api and worker. Postgres, NATS, the provider and
-# Vault are outside the cluster. Values below run the local kind cluster;
-# "company:" notes what a company install changes.
-# Resource names are fixed (api, worker): one release per namespace.
+# Values for the sandbox; "company:" marks what a company changes.
+# Fixed resource names: one release per namespace.
 
 image:
   repository: donation-payments   # company: <registry>/donation-payments
   tag: dev                        # company: the git SHA pushed by CI
   pullPolicy: IfNotPresent
 
-# Spread api and worker one per zone. Nodes must carry this label.
 zoneLabel: topology.kubernetes.io/zone
 
 database:
@@ -20,8 +17,7 @@ database:
 natsUrl: nats://donations-nats:4222          # company: the JetStream cluster (3 nodes, R3)
 providerUrl: http://donations-provider:8090  # company: the provider's API
 
-# Passwords never live in the chart. External Secrets Operator builds this
-# Secret (keys db-password, webhook-secret) from the secret store.
+# Built by ESO: keys db-password, webhook-secret.
 secretName: donation-secrets
 externalSecret:
   secretStoreRef:
@@ -34,7 +30,6 @@ api:
   service:
     type: NodePort   # company: ClusterIP behind an Ingress
     nodePort: 30080  # kind maps it to localhost:8080
-  # Pods leave the Service endpoints during this pause, before SIGTERM.
   preStopSeconds: 5
   pdb:
     minAvailable: 2

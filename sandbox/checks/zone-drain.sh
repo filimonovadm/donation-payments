@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Drains one zone of the kind cluster under a 20x load peak and checks that
-# no request failed and no donation was lost. Run sandbox/up.sh first.
-#
+# Drain a zone under a 20x peak; check no request failed, no donation lost.
 #   sandbox/checks/zone-drain.sh [zone]      # default zone-a
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -12,13 +10,11 @@ NS="$K -n donations"
 DRAIN_AFTER=75   # seconds into the k6 run: on the way up to the peak
 
 node=$($K get nodes -l "topology.kubernetes.io/zone=$ZONE" -o jsonpath='{.items[0].metadata.name}')
-# The database is outside the cluster (sandbox/infra/compose.yaml): draining a zone cannot touch it.
 sql() { docker exec donations-postgres psql -U donation -d donation -tAc "$1"; }
 placement() { $NS get pods -l 'app in (api,worker)' --field-selector=status.phase=Running \
   -o custom-columns=APP:.metadata.labels.app,NODE:.spec.nodeName --no-headers | sort | uniq -c; }
 
-# The scheduler never moves running pods: after an earlier drain and
-# uncordon the zone may be empty. A restart spreads them one per zone again.
+# Running pods are never moved: restart to spread them one per zone.
 echo "--- spreading api and worker over all zones"
 $NS rollout restart deployment/api deployment/worker >/dev/null
 $NS rollout status deployment/api --timeout=180s >/dev/null
@@ -50,7 +46,6 @@ placement
 $NS wait --for=condition=complete --timeout=300s job/k6-load >/dev/null 2>&1 || true
 echo "--- k6 result"
 $NS logs job/k6-load | grep -E "✓|✗|http_req_failed\.|iterations\.\.|p\(95\)=" | grep -v expected_response | head -12
-# "^ *iterations": not dropped_iterations, which k6 prints too.
 iterations=$($NS logs job/k6-load | awk '/^ *iterations\.\./ {print $2}')
 k6_ok=$($NS get job k6-load -o jsonpath='{.status.succeeded}')
 

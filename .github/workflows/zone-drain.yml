@@ -1,8 +1,6 @@
 name: Zone drain
 
-# Brings the system up in kind across three zones and drains one at a
-# 20x load peak (sandbox/checks/zone-drain.sh). About 10 minutes, so it runs on
-# demand and when the Kubernetes setup changes, not on every push.
+# Drains a zone at a 20x load peak; ~10 minutes, so not on every push.
 on:
   workflow_dispatch:
   push:

@@ -1,6 +1,4 @@
-# The donations database, for exact business counts (Prometheus counters are
-# for rates and alerts; their totals over a range are estimates).
-# The password comes from the container's environment (sandbox/infra/.env, made by sandbox/infra/up.sh).
+# Exact counts; Prometheus totals over a range are estimates.
 apiVersion: 1
 datasources:
   - name: Donations DB

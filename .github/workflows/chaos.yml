@@ -1,11 +1,6 @@
 name: Chaos
 
-# Brings up the system (kind cluster + outside services) and runs sandbox/checks/chaos.py: 1,000 donations
-# with 50% provider timeouts, errors, declines, duplicate and late
-# webhooks, workers stopped and Postgres down mid-run. Passes only if no
-# donation is duplicated, lost or left open, and our statuses match the
-# provider's records. About 10 minutes: on demand, weekly, and when the
-# code on the payment path changes.
+# 1,000 donations through faults and outages; fails on any duplicate, loss or mismatch.
 on:
   workflow_dispatch:
     inputs:

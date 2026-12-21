@@ -32,15 +32,13 @@ import urllib.request
 API = "http://localhost:8080"
 PROVIDER = "http://localhost:8091"
 
-# Settings for the chaotic run. Everything else keeps its default.
 PROVIDER_CHAOS = {
     "MOCK_TIMEOUT_RATE": "0.5",  # charge made, answer held: our call times out
     "MOCK_ERROR_RATE": "0.1",  # 503 before charging
     "MOCK_DECLINE_RATE": "0.05",
     "MOCK_WEBHOOK_DUP_RATE": "0.3",
-    # Webhooks come after our call has timed out, as they often do in
-    # real life. Without this the webhook always wins the race and the
-    # timeout path (unknown, then webhook or reconciliation) is not tested.
+    # Without the delay the webhook always beats our timeout and the
+    # unknown path goes untested.
     "MOCK_WEBHOOK_DELAY": "2s",
     "MOCK_HANG_FOR": "2s",
 }
@@ -48,8 +46,7 @@ WORKER_CHAOS = {
     "CHARGE_TIMEOUT": "500ms",
     "UNKNOWN_AFTER": "15s",
     "RECONCILE_INTERVAL": "5s",
-    # Longer than the JetStream dedup window (2 min), or a requeued task
-    # would be dropped as a duplicate of the first one.
+    # Longer than the dedup window (2 min), or a requeue is dropped.
     "PENDING_AFTER": "3m",
 }
 WORKERS = 4         # during the run
@@ -198,7 +195,7 @@ def main():
             time.sleep(max(0, start + i * args.duration / args.n - time.time()))
             key, amount = f"{prefix}{i}", random.randint(100, 10000)
             d_id, n = donate(key, amount)
-            # 10% of clients send the same request again: must be the same donation.
+            # 10% of clients retry: must get the same donation.
             if random.random() < 0.1:
                 again, _ = donate(key, amount)
                 return key, d_id, n, again != d_id
@@ -264,7 +261,7 @@ def main():
         print(f"donations: {len(ours)}  statuses: {statuses}  client retries: {attempts - len(ids)}")
         print(f"provider charges: {len(theirs)}  webhook events stored: {events}")
         print(f"settled {settle_seconds:.0f}s after the first request")
-        # Read before the extra workers are removed at the end: their logs go with them.
+        # Before workers are scaled back: their logs go with them.
         for service in ("worker", "api", "provider"):
             print(f"{service} log: {log_summary(service, since)}")
         print()

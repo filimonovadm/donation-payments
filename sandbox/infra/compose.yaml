@@ -1,7 +1,5 @@
-# Services outside the cluster, standing in for a company's managed and
-# shared ones. sandbox/infra/up.sh starts them and writes the passwords to
-# the git-ignored sandbox/infra/.env. They join the kind cluster's Docker network,
-# so pods reach them by container name.
+# Stand-ins for a company's managed services; started by sandbox/infra/up.sh.
+# On the kind network, so pods reach them by container name.
 name: donations
 
 networks:
@@ -31,7 +29,6 @@ services:
   nats:
     image: nats:2.11-alpine
     container_name: donations-nats
-    # -js: enable JetStream, -sd: where streams are stored, -m: monitoring port
     command: ["-js", "-sd", "/data", "-m", "8222"]
     ports:
       - "4222:4222"   # clients
@@ -44,22 +41,19 @@ services:
       timeout: 2s
       retries: 20
 
-  # The payment provider: external to us, here a mock with faults on demand.
   provider:
     image: donation-payments:dev   # the same image as the app
     build: ../..
     container_name: donations-provider
     entrypoint: ["/mock-provider"]
     environment:
-      # Faults: shares between 0 and 1. Override for a chaos run, e.g.
-      # MOCK_TIMEOUT_RATE=0.5 docker compose -f sandbox/infra/compose.yaml up -d provider
+      # Faults: shares 0..1, overridable from the environment.
       MOCK_LATENCY: ${MOCK_LATENCY:-50ms}
       MOCK_ERROR_RATE: ${MOCK_ERROR_RATE:-0}
       MOCK_DECLINE_RATE: ${MOCK_DECLINE_RATE:-0}
       MOCK_TIMEOUT_RATE: ${MOCK_TIMEOUT_RATE:-0}
       MOCK_HANG_FOR: ${MOCK_HANG_FOR:-30s}
       MOCK_DATA_FILE: /data/charges.jsonl
-      # Our public webhook address: the API's NodePort on the cluster.
       MOCK_WEBHOOK_URL: http://donations-control-plane:30080/webhooks/provider
       MOCK_WEBHOOK_DUP_RATE: ${MOCK_WEBHOOK_DUP_RATE:-0}
       MOCK_WEBHOOK_DELAY: ${MOCK_WEBHOOK_DELAY:-0s}
@@ -69,8 +63,7 @@ services:
     ports:
       - "8091:8090"   # host 8091: 8090 is often taken on dev machines
 
-  # The secret store. Dev mode: in memory and unsealed, so infra-up.sh writes
-  # the secrets into it on every run. UI: http://localhost:8200 (token in sandbox/infra/.env).
+  # Dev mode: in memory, so sandbox/infra/up.sh writes the secrets on every run.
   vault:
     image: hashicorp/vault:2.2.2
     container_name: donations-vault
@@ -86,8 +79,7 @@ services:
       timeout: 2s
       retries: 20
 
-  # The central Prometheus: the cluster's agent sends metrics here
-  # (remote write), and the alert rules run here.
+  # Central Prometheus: receives the agent's remote write, runs the alerts.
   prometheus:
     image: prom/prometheus:v3.5.0
     container_name: donations-prometheus
@@ -106,7 +98,6 @@ services:
     image: grafana/grafana:12.1.0
     container_name: donations-grafana
     environment:
-      # Local only: anyone who opens it can view the dashboard without a login.
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/business.json
@@ -120,8 +111,7 @@ services:
     depends_on:
       - prometheus
 
-  # Load test, not started by "up":
-  #   docker compose -f sandbox/infra/compose.yaml --profile load run --rm k6
+  # Not started by "up": --profile load run --rm k6
   k6:
     image: grafana/k6:1.2.3
     profiles: ["load"]

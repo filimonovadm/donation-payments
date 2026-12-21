@@ -1,11 +1,5 @@
-# The cluster's metrics collector: a Prometheus in agent mode. It finds the
-# pods with prometheus.io/* annotations, scrapes them and sends the samples
-# to the central Prometheus outside the cluster (remote write), where the
-# alert rules and Grafana are. It keeps no data of its own.
-#
-# Owned by the platform team, like the secret store: in a company this is
-# their collector (Prometheus agent, Grafana Alloy, OpenTelemetry Collector)
-# and the application only carries the annotations.
+# Prometheus in agent mode: scrapes annotated pods, remote-writes to the
+# central Prometheus. In a company: the platform's collector.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -17,7 +11,6 @@ metadata:
   name: prometheus-agent
   namespace: monitoring
 ---
-# Read-only: list the pods to find what to scrape.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -56,7 +49,6 @@ data:
           - role: pod
             namespaces: {names: [donations]}
         relabel_configs:
-          # Only pods that ask for it, on the port they name.
           - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
             regex: "true"
             action: keep
@@ -64,8 +56,7 @@ data:
             regex: ([^:]+)(?::\d+)?;(\d+)
             replacement: $1:$2
             target_label: __address__
-          # job = the pod's app label (api, worker): the alerts and
-          # dashboards select on it.
+          # job = app label; alerts and dashboards select on it.
           - source_labels: [__meta_kubernetes_pod_label_app]
             target_label: job
           - source_labels: [__meta_kubernetes_pod_name]

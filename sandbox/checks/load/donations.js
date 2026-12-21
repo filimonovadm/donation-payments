@@ -1,10 +1,4 @@
-// Load test for POST /donations: a normal flow, then a peak 20 times higher.
-//
-//   docker compose -f sandbox/infra/compose.yaml --profile load run --rm k6
-//
-// The API only writes the donation and its outbox row, so it should take
-// the peak at a steady latency; the queue absorbs the rest and the workers
-// catch up afterwards (watch "Waiting work" in Grafana).
+// Normal flow, then a peak 20x higher. The queue absorbs the peak.
 
 import http from 'k6/http';
 import { check } from 'k6';
@@ -15,15 +9,13 @@ const API = __ENV.API_URL || 'http://localhost:8080';
 const BASE = Number(__ENV.BASE_RPS || 5);
 const PEAK = BASE * 20;
 
-// A repeated request (same key, same body) that did not get the same
-// donation back. Must stay 0: that would be a double donation.
+// A retry that got a different donation back. Must stay 0.
 const replayMismatch = new Counter('replay_mismatch');
 
 export const options = {
   scenarios: {
     donations: {
-      // Arrival rate, not a number of users: requests keep coming at the
-      // set rate even if the API slows down, like real traffic does.
+      // Arrival rate: a slow API does not slow the traffic down.
       executor: 'ramping-arrival-rate',
       startRate: BASE,
       timeUnit: '1s',
@@ -44,7 +36,6 @@ export const options = {
   },
 };
 
-// One run ID for all VUs, so keys never clash with an earlier run.
 export function setup() {
   return { run: `load-${Date.now()}` };
 }
@@ -64,8 +55,7 @@ export default function (data) {
   const res = http.post(`${API}/donations`, body, params);
   check(res, { 'created (201)': (r) => r.status === 201 });
 
-  // 10% of clients send the same request again, as a client does after a
-  // lost answer. It must be the same donation, marked as a replay.
+  // 10% of clients retry: same donation, marked as a replay.
   if (exec.scenario.iterationInTest % 10 === 0 && res.status === 201) {
     const again = http.post(`${API}/donations`, body, { ...params, tags: { name: 'replay' } });
     const same = again.status === 200 && again.json('id') === res.json('id');

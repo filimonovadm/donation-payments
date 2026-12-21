@@ -2,11 +2,7 @@ global:
   scrape_interval: 5s
   evaluation_interval: 5s
 
-# Alerts on payments; tested in alerts_test.yml. They show on the Alerts page
-# (http://localhost:9090/alerts); routing them to people needs Alertmanager.
 rule_files:
   - /etc/prometheus/alerts.yml
 
-# No scrape jobs: the central Prometheus does not reach into clusters. The
-# agent in each cluster (sandbox/cluster/prometheus-agent.yaml) scrapes the pods
-# and sends the samples here by remote write.
+# No scrape jobs: each cluster's agent remote-writes here.

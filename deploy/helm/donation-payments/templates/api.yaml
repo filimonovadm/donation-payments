@@ -21,7 +21,7 @@ metadata:
   labels:
     {{- include "dp.labels" . | nindent 4 }}
 spec:
-  # No replicas: the HPA owns the count; a value here would reset it on every upgrade.
+  # No replicas: the HPA owns the count.
   strategy:
     rollingUpdate: {maxUnavailable: 0, maxSurge: 1}   # never fewer ready pods during a deploy
   selector:
@@ -33,7 +33,6 @@ spec:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8080"
     spec:
-      # One replica per zone: losing a zone loses a third of the API, not all of it.
       {{- include "dp.zoneSpread" (dict "root" . "app" "api") | nindent 6 }}
       terminationGracePeriodSeconds: 30
       containers:
@@ -51,26 +50,21 @@ spec:
               valueFrom: {secretKeyRef: {name: {{ include "dp.secretName" . }}, key: webhook-secret}}
             - {name: ADDR, value: ":8080"}
           ports: [{containerPort: 8080}]
-          # Ready = may get traffic: the database answers and we are not shutting down.
           readinessProbe:
             httpGet: {path: /readyz, port: 8080}
             periodSeconds: 2
             failureThreshold: 2
-          # Alive = the process works; does not depend on the database, or a
-          # database outage would restart every pod.
+          # Not tied to the database, or an outage would restart every pod.
           livenessProbe:
             httpGet: {path: /healthz, port: 8080}
             periodSeconds: 10
           lifecycle:
-            # The pod leaves the Service endpoints while it sleeps; only then
-            # does SIGTERM start the graceful shutdown. The image has no shell,
-            # hence the built-in sleep action.
+            # Leave the endpoints before SIGTERM; no shell, so built-in sleep.
             preStop:
               sleep: {seconds: {{ .Values.api.preStopSeconds }}}
           resources:
             {{- toYaml .Values.api.resources | nindent 12 }}
 ---
-# A drain or an upgrade may not take the API below two ready pods.
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:

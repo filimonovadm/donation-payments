@@ -1,6 +1,4 @@
-# Unit tests for alerts.yml: each alert fires on the problem it is for
-# and stays quiet on the normal situation that looks like it.
-#   promtool test rules sandbox/infra/monitoring/alerts_test.yml
+# Each alert fires on its problem and stays quiet on a look-alike.
 rule_files:
   - alerts.yml
 
@@ -37,8 +35,7 @@ tests:
         alertname: DonationSuccessRateLow
         exp_alerts: []
 
-  # One success and one decline every 10 minutes: 50%, but far below the
-  # traffic guard. Spread evenly, so every 10-minute window has events.
+  # 50% success, but far below the traffic guard.
   - name: quiet night, half of very few donations declined -> no alert
     interval: 1m
     input_series:

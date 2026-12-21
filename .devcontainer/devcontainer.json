@@ -1,17 +1,13 @@
-// GitHub Codespaces / Dev Containers: the whole system in the browser.
-// On start sandbox/up.sh brings up the kind cluster with the app and the
-// outside services next to it (about 10 minutes on 2 cores); Grafana opens on its own.
-// Try:  python3 sandbox/checks/chaos.py -n 300      (about 5 minutes)
+// Starts the whole system (~10 min on 2 cores). Try: python3 sandbox/checks/chaos.py -n 300
 {
   "name": "donation-payments",
   "image": "mcr.microsoft.com/devcontainers/go:2-1.27-bookworm",
   "features": {
     "ghcr.io/devcontainers/features/docker-in-docker:2": {},
     "ghcr.io/devcontainers/features/kubectl-helm-minikube:1": {"minikube": "none"},
-    // Lets `gh codespace ssh` work from a local terminal.
+    // For `gh codespace ssh`.
     "ghcr.io/devcontainers/features/sshd:1": {}
   },
-  // A 4-node kind cluster plus six containers outside it.
   "hostRequirements": {
     "cpus": 2,
     "memory": "8gb"
