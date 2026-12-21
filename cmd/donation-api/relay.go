@@ -34,11 +34,15 @@ func runRelay(ctx context.Context, log *slog.Logger, store *donation.Postgres, p
 		if err != nil && ctx.Err() == nil {
 			log.Warn("outbox relay pass failed", "published", n, "err", err)
 		}
+		cancel()
 		// Growing backlog = the queue is down or the relay is too slow.
-		if backlog, err := store.OutboxBacklog(passCtx); err == nil {
+		// Its own short timeout: when NATS hangs, the pass uses up passCtx,
+		// and that is exactly when this number must still be reported.
+		countCtx, cancelCount := context.WithTimeout(ctx, 2*time.Second)
+		if backlog, err := store.OutboxBacklog(countCtx); err == nil {
 			metrics.OutboxBacklog.Set(float64(backlog))
 		}
-		cancel()
+		cancelCount()
 		if n == relayBatch {
 			continue
 		}
