@@ -1,0 +1,52 @@
+name: Chaos
+
+# Brings up the compose stack and runs scripts/chaos.py: 1,000 donations
+# with 50% provider timeouts, errors, declines, duplicate and late
+# webhooks, workers stopped and Postgres down mid-run. Passes only if no
+# donation is duplicated, lost or left open, and our statuses match the
+# provider's records. About 10 minutes: on demand, weekly, and when the
+# code on the payment path changes.
+on:
+  workflow_dispatch:
+    inputs:
+      donations:
+        description: Number of donations
+        default: "1000"
+  schedule:
+    - cron: "0 5 * * 1"   # Mondays 05:00 UTC
+  push:
+    branches: [main]
+    paths:
+      - cmd/**
+      - internal/**
+      - migrations/**
+      - scripts/chaos.py
+      - docker-compose.yml
+      - Dockerfile
+      - .github/workflows/chaos.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chaos
+  cancel-in-progress: true
+
+jobs:
+  chaos:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Start the stack
+        run: docker compose up -d --build --wait postgres nats provider api worker
+
+      - name: Chaos run
+        env:
+          DONATIONS: ${{ inputs.donations || '1000' }}
+        run: python3 scripts/chaos.py -n "$DONATIONS"
+
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail=80 api worker provider postgres

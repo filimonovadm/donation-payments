@@ -58,6 +58,11 @@ jobs:
       - name: go vet
         run: go vet ./...
 
+      # Fails only on vulnerabilities our code can actually reach,
+      # in dependencies and in the Go standard library.
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
       - name: go test
         run: |
           set -o pipefail
@@ -79,3 +84,9 @@ jobs:
         run: docker build -t donation-payments:ci .
       - name: Image size
         run: docker image ls donation-payments:ci --format '{{.Repository}}:{{.Tag}} {{.Size}}'
+      # Known HIGH and CRITICAL vulnerabilities in the image (OS packages and
+      # the Go binaries) that already have a fix fail the build.
+      - name: Scan the image (trivy)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 \
+            image --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 donation-payments:ci
