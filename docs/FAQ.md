@@ -145,7 +145,15 @@ Eight alert rules ship with the system, all about donations and payments: succes
 draining, no workers, API errors, the provider down, retries exhausted, reconciliation settling too much. Six of them page
 (money at risk now), two open a ticket. Thresholds ignore what is normal: a peak that drains, a quiet night with two donations,
 one worker of two restarting. Every rule has a unit test that it fires on its problem and stays quiet on the look-alike,
-run in CI. → [`alerts.yml`](../deploy/prometheus/alerts.yml), [`alerts_test.yml`](../deploy/prometheus/alerts_test.yml)
+run in CI. Each alert links to a [runbook](runbooks.md) with what to check and what to do.
+→ [`alerts.yml`](../deploy/prometheus/alerts.yml), [`alerts_test.yml`](../deploy/prometheus/alerts_test.yml)
+
+### What has gone wrong, and what did you do about it?
+
+The checks in this repo found real problems: payments stopping for good after a queue outage longer than two minutes (a library
+default), a circuit breaker multiplying retries during a provider outage, a deploy breaking the spread across zones, a chaos check
+that could not catch the bug it was written for, a dashboard showing donations lost that were not. Each is written up as a blameless
+postmortem with the cause, the fix, how the fix was verified and what changed. → [`postmortems.md`](postmortems.md)
 
 ### Can someone fake a "payment succeeded" webhook?
 

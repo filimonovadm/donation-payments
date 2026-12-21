@@ -267,6 +267,7 @@ gauge read 0 exactly while tasks piled up.*
 | `PaymentRetriesExhausted` | a payment ran out of retries; reconciliation will settle it | at once | ticket |
 | `ReconciliationSettlingTooMuch` | the safety net settles over 10% of donations: webhooks or tasks are going missing | 15 min | ticket |
 
+Each alert links to its **[runbook](docs/runbooks.md)**: what donors see, what to check, what to do, when to escalate.
 Every alert has a unit test ([`alerts_test.yml`](deploy/prometheus/alerts_test.yml), `promtool test rules`, run in CI):
 it fires on its problem and stays quiet on the normal situation that looks like it, such as a peak that drains or one worker of two restarting.
 Each test was checked by breaking the rule: a plain queue threshold pages on every peak, and a missing `for` pages on a blip.
@@ -279,6 +280,10 @@ Each test was checked by breaking the rule: a plain queue threshold pages on eve
 - **Every number is checkable.** The dashboard counts come from the database, and the alerts are tested like code, so a release cannot silently break monitoring.
 
 Routing to people (Alertmanager to Slack or PagerDuty) is left out: it is configuration for a specific team.
+
+**[Postmortems](docs/postmortems.md)**: five problems the checks found, written up as incidents (cause, fix, lessons):
+payments stopping for good after a two-minute queue outage, a circuit breaker turning an outage into 8,000 retries,
+a deploy that put two of three pods in one zone, a chaos check that could not fail, and a dashboard that showed 29 donations lost that were not.
 
 ## Run
 
@@ -391,6 +396,7 @@ Go standard library and `trivy` found one in a NATS dependency, fixed by updatin
 | `load/donations.js` | k6 load test |
 | `.github/workflows` | CI (lint, tests, vulnerability scans, image), chaos check, zone drain in kind |
 | `deploy/k8s`, `deploy/kind` | Kubernetes manifests (kustomize) and the 3-zone kind cluster |
+| `docs/runbooks.md`, `docs/postmortems.md` | what to do for each alert; problems found and how they were fixed |
 | `deploy/prometheus`, `deploy/grafana` | Prometheus config, alert rules and their tests, Grafana provisioning and dashboards |
 | `scripts/k8s-up.sh`, `scripts/zone-drain.sh` | bring up kind, drain a zone under load |
 
