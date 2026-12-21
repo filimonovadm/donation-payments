@@ -7,17 +7,6 @@ global:
 rule_files:
   - /etc/prometheus/alerts.yml
 
-scrape_configs:
-  - job_name: api
-    static_configs:
-      - targets: ["api:8080"]
-
-  # The worker can run as several replicas (docker compose up --scale
-  # worker=4). The service name resolves to all of them, so DNS discovery
-  # finds every replica, not just one.
-  - job_name: worker
-    dns_sd_configs:
-      - names: ["worker"]
-        type: A
-        port: 9100
-        refresh_interval: 10s
+# No scrape jobs: the central Prometheus does not reach into clusters. The
+# agent in each cluster (deploy/kind/prometheus-agent.yaml) scrapes the pods
+# and sends the samples here by remote write.

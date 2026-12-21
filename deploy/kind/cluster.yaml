@@ -7,6 +7,11 @@ apiVersion: kind.x-k8s.io/v1alpha4
 name: donations
 nodes:
   - role: control-plane
+    # The API's NodePort, on the host as localhost:8080: plays the company's
+    # load balancer in front of the cluster.
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: 8080
   - role: worker
     labels:
       topology.kubernetes.io/zone: zone-a

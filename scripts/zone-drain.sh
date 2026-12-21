@@ -12,7 +12,8 @@ NS="$K -n donations"
 DRAIN_AFTER=75   # seconds into the k6 run: on the way up to the peak
 
 node=$($K get nodes -l "topology.kubernetes.io/zone=$ZONE" -o jsonpath='{.items[0].metadata.name}')
-sql() { $NS exec postgres-0 -- psql -U donation -d donation -tAc "$1"; }
+# The database is outside the cluster (docker-compose.yml): draining a zone cannot touch it.
+sql() { docker exec donations-postgres psql -U donation -d donation -tAc "$1"; }
 placement() { $NS get pods -l 'app in (api,worker)' --field-selector=status.phase=Running \
   -o custom-columns=APP:.metadata.labels.app,NODE:.spec.nodeName --no-headers | sort | uniq -c; }
 

@@ -5,8 +5,14 @@ metadata:
   labels:
     {{- include "dp.labels" . | nindent 4 }}
 spec:
+  type: {{ .Values.api.service.type }}
   selector: {app: api}
-  ports: [{name: http, port: 8080}]
+  ports:
+    - name: http
+      port: 8080
+      {{- with .Values.api.service.nodePort }}
+      nodePort: {{ . }}
+      {{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -42,7 +48,7 @@ spec:
               valueFrom: {secretKeyRef: {name: {{ include "dp.secretName" . }}, key: db-password}}
             - name: DATABASE_URL
               value: {{ include "dp.databaseUrl" . | quote }}
-            - {name: NATS_URL, value: {{ .Values.natsUrl | quote }}}
+            - {name: NATS_URL, value: {{ required "natsUrl is required" .Values.natsUrl | quote }}}
             - name: WEBHOOK_SECRET
               valueFrom: {secretKeyRef: {name: {{ include "dp.secretName" . }}, key: webhook-secret}}
             - {name: ADDR, value: ":8080"}

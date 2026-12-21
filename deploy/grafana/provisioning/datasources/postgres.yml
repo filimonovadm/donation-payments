@@ -1,6 +1,6 @@
 # The donations database, for exact business counts (Prometheus counters are
 # for rates and alerts; their totals over a range are estimates).
-# Local default credentials, the same as in docker-compose.yml.
+# The password comes from the container's environment (.env, made by k8s-up.sh).
 apiVersion: 1
 datasources:
   - name: Donations DB
@@ -14,4 +14,4 @@ datasources:
       sslmode: disable
       postgresVersion: 1700
     secureJsonData:
-      password: donation-dev
+      password: $DB_PASSWORD

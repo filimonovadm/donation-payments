@@ -4,7 +4,5 @@ donation-payments {{ .Chart.AppVersion }} in namespace {{ .Release.Namespace }}.
   kubectl -n {{ .Release.Namespace }} port-forward svc/api 8180:8080
   curl -X POST localhost:8180/donations -H 'Idempotency-Key: first' \
     -H 'Content-Type: application/json' -d '{"amount_minor":500,"currency":"EUR","campaign_id":"c1"}'
-{{- if not .Values.provider.enabled }}
 
-The mock provider is off: payments go to {{ .Values.providerUrl }}.
-{{- end }}
+Database {{ .Values.database.host }}, queue {{ .Values.natsUrl }}, provider {{ .Values.providerUrl }}.

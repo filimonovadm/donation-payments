@@ -1,14 +1,17 @@
-# Local kind cluster (deploy/kind/cluster.yaml): stateful parts pinned to
-# zone-c so draining zone-a or zone-b tests the stateless tier, the mock
-# provider on, and passwords from Vault in the cluster through External
-# Secrets Operator (set up by scripts/k8s-up.sh).
+# Local kind cluster (deploy/kind/cluster.yaml). Everything but the app runs
+# outside the cluster, in docker-compose.yml on the cluster's Docker network:
+# pods reach those containers by name. Passwords come from the Vault
+# container through External Secrets Operator (set up by scripts/k8s-up.sh).
+database:
+  host: donations-postgres
+  sslmode: disable        # local Postgres without TLS
+natsUrl: nats://donations-nats:4222
+providerUrl: http://donations-provider:8090
+
 externalSecret:
   enabled: true
 
-postgres:
-  nodeSelector: {topology.kubernetes.io/zone: zone-c}
-nats:
-  nodeSelector: {topology.kubernetes.io/zone: zone-c}
-provider:
-  enabled: true
-  nodeSelector: {topology.kubernetes.io/zone: zone-c}
+api:
+  service:
+    type: NodePort
+    nodePort: 30080       # host port 8080 maps to it (cluster.yaml)

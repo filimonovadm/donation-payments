@@ -1,13 +1,23 @@
-# Только для локальной разработки: пароль ниже тестовый.
-# Фиксированное имя проекта: имена томов и контейнеров не зависят от имени папки.
-name: donation-payments
+# Infrastructure outside the cluster: what a company runs as managed or
+# shared services. The application (api, worker) runs in the kind cluster.
+#
+# scripts/k8s-up.sh starts all of it. It creates the cluster first (this
+# file joins the cluster's Docker network "kind", so pods reach these
+# containers by name) and the git-ignored .env with the passwords.
+name: donations
+
+networks:
+  default:
+    name: kind
+    external: true
 
 services:
   postgres:
     image: postgres:17-alpine
+    container_name: donations-postgres
     environment:
       POSTGRES_USER: donation
-      POSTGRES_PASSWORD: donation-dev
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?run scripts/k8s-up.sh first, it creates .env}
       POSTGRES_DB: donation
     ports:
       - "5433:5432"
@@ -22,6 +32,7 @@ services:
 
   nats:
     image: nats:2.11-alpine
+    container_name: donations-nats
     # -js: enable JetStream, -sd: where streams are stored, -m: monitoring port
     command: ["-js", "-sd", "/data", "-m", "8222"]
     ports:
@@ -35,44 +46,11 @@ services:
       timeout: 2s
       retries: 20
 
-  api:
-    build: .
-    environment:
-      DATABASE_URL: postgres://donation:donation-dev@postgres:5432/donation?sslmode=disable
-      NATS_URL: nats://nats:4222
-      # Local-only secret shared with the mock provider; set your own in .env.
-      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret}
-      ADDR: ":8080"
-    ports:
-      - "8080:8080"
-    depends_on:
-      postgres:
-        condition: service_healthy
-      nats:
-        condition: service_healthy
-
-  worker:
-    build: .
-    entrypoint: ["/payment-worker"]
-    environment:
-      DATABASE_URL: postgres://donation:donation-dev@postgres:5432/donation?sslmode=disable
-      NATS_URL: nats://nats:4222
-      PROVIDER_URL: http://provider:8090
-      CHARGE_TIMEOUT: ${CHARGE_TIMEOUT:-10s}
-      RECONCILE_INTERVAL: ${RECONCILE_INTERVAL:-1m}
-      UNKNOWN_AFTER: ${UNKNOWN_AFTER:-5m}
-      PENDING_AFTER: ${PENDING_AFTER:-1h}
-      METRICS_ADDR: ":9100"
-    depends_on:
-      postgres:
-        condition: service_healthy
-      nats:
-        condition: service_healthy
-      provider:
-        condition: service_started
-
+  # The payment provider: external to us, here a mock with faults on demand.
   provider:
+    image: donation-payments:dev   # the same image as the app, built by k8s-up.sh
     build: .
+    container_name: donations-provider
     entrypoint: ["/mock-provider"]
     environment:
       # Faults: shares between 0 and 1. Override for a chaos run, e.g.
@@ -83,37 +61,58 @@ services:
       MOCK_TIMEOUT_RATE: ${MOCK_TIMEOUT_RATE:-0}
       MOCK_HANG_FOR: ${MOCK_HANG_FOR:-30s}
       MOCK_DATA_FILE: /data/charges.jsonl
-      MOCK_WEBHOOK_URL: http://api:8080/webhooks/provider
+      # Our public webhook address: the API's NodePort on the cluster.
+      MOCK_WEBHOOK_URL: http://donations-control-plane:30080/webhooks/provider
       MOCK_WEBHOOK_DUP_RATE: ${MOCK_WEBHOOK_DUP_RATE:-0}
       MOCK_WEBHOOK_DELAY: ${MOCK_WEBHOOK_DELAY:-0s}
-      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:?run scripts/k8s-up.sh first, it creates .env}
     volumes:
       - providerdata:/data   # charges survive a restart, like at a real provider
     ports:
       - "8091:8090"   # host 8091: 8090 is often taken on dev machines
 
+  # The secret store. Dev mode: in memory and unsealed, so k8s-up.sh writes
+  # the secrets into it on every run. UI: http://localhost:8200 (token in .env).
+  vault:
+    image: hashicorp/vault:2.2.2
+    container_name: donations-vault
+    cap_add: [IPC_LOCK]
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_ROOT_TOKEN:?run scripts/k8s-up.sh first, it creates .env}
+      VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+    ports:
+      - "127.0.0.1:8200:8200"
+    healthcheck:
+      test: ["CMD-SHELL", "VAULT_ADDR=http://127.0.0.1:8200 vault status >/dev/null"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  # The central Prometheus: the cluster's agent sends metrics here
+  # (remote write), and the alert rules run here.
   prometheus:
     image: prom/prometheus:v3.5.0
+    container_name: donations-prometheus
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.retention.time=7d
+      - --web.enable-remote-write-receiver
     volumes:
       - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./deploy/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
       - promdata:/prometheus
     ports:
       - "9090:9090"
-    depends_on:
-      - api
-      - worker
 
   grafana:
     image: grafana/grafana:12.1.0
+    container_name: donations-grafana
     environment:
       # Local only: anyone who opens it can view the dashboard without a login.
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/business.json
+      DB_PASSWORD: ${DB_PASSWORD:?run scripts/k8s-up.sh first, it creates .env}
     volumes:
       - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
@@ -129,12 +128,10 @@ services:
     profiles: ["load"]
     command: ["run", "/load/donations.js"]
     environment:
-      API_URL: http://api:8080
+      API_URL: http://donations-control-plane:30080
       BASE_RPS: ${BASE_RPS:-5}
     volumes:
       - ./load:/load:ro
-    depends_on:
-      - api
 
 volumes:
   pgdata:

@@ -11,9 +11,10 @@ waits until every donation is settled and then checks that:
   - our statuses match the provider's records: a succeeded donation has a
     succeeded charge, a failed one has no succeeded charge.
 
-Run against the compose stack (built and up):  python3 scripts/chaos.py
-The stack is put back into its normal settings at the end. Standard
-library only.
+Run after scripts/k8s-up.sh:  python3 scripts/chaos.py
+The workers run in the kind cluster (kubectl), Postgres and the provider
+outside it (docker compose). Everything is put back into its normal
+settings at the end. Standard library only.
 """
 
 import argparse
@@ -31,8 +32,8 @@ import urllib.request
 API = "http://localhost:8080"
 PROVIDER = "http://localhost:8091"
 
-# Settings for the chaotic run. Everything else keeps its compose default.
-CHAOS_ENV = {
+# Settings for the chaotic run. Everything else keeps its default.
+PROVIDER_CHAOS = {
     "MOCK_TIMEOUT_RATE": "0.5",  # charge made, answer held: our call times out
     "MOCK_ERROR_RATE": "0.1",  # 503 before charging
     "MOCK_DECLINE_RATE": "0.05",
@@ -42,6 +43,8 @@ CHAOS_ENV = {
     # timeout path (unknown, then webhook or reconciliation) is not tested.
     "MOCK_WEBHOOK_DELAY": "2s",
     "MOCK_HANG_FOR": "2s",
+}
+WORKER_CHAOS = {
     "CHARGE_TIMEOUT": "500ms",
     "UNKNOWN_AFTER": "15s",
     "RECONCILE_INTERVAL": "5s",
@@ -49,14 +52,34 @@ CHAOS_ENV = {
     # would be dropped as a duplicate of the first one.
     "PENDING_AFTER": "3m",
 }
-WORKERS = 4
+WORKERS = 4         # during the run
+NORMAL_WORKERS = 3  # the chart's default, put back at the end
+
+KUBECTL = ["kubectl", "--context", "kind-donations", "-n", "donations"]
+
+
+def stop_workers():
+    kubectl(["scale", "deployment/worker", "--replicas=0"])
+
+
+def start_workers():
+    kubectl(["scale", "deployment/worker", f"--replicas={WORKERS}"])
+
+
+def stop_postgres():
+    compose(["stop", "postgres"])
+
+
+def start_postgres():
+    compose(["start", "postgres"])
+
 
 # (seconds after the start of sending, what to do)
 TIMELINE = [
-    (15, ["stop", "worker"]),
-    (30, ["start", "worker"]),
-    (40, ["stop", "postgres"]),
-    (50, ["start", "postgres"]),
+    (15, stop_workers),
+    (30, start_workers),
+    (40, stop_postgres),
+    (50, start_postgres),
 ]
 
 
@@ -69,6 +92,11 @@ def compose(args, env=None):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def kubectl(args):
+    subprocess.run([*KUBECTL, *args], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def sql(query):
     """Runs a query in the stack's database; returns rows as lists of strings."""
     out = subprocess.run(
@@ -78,10 +106,15 @@ def sql(query):
     return [line.split("|") for line in out.splitlines() if line]
 
 
-def log_summary(service, since):
-    """Counts log messages of a service since a time: what the run went through."""
-    out = subprocess.run(["docker", "compose", "logs", "--no-log-prefix", "--since", since, service],
-                         capture_output=True, text=True).stdout
+def log_summary(app, since):
+    """Counts log messages since a time: what the run went through. For the
+    app pods only the ones still running: stopped pods take their logs along."""
+    if app == "provider":
+        cmd = ["docker", "compose", "logs", "--no-log-prefix", "--since", since, "provider"]
+    else:
+        cmd = [*KUBECTL, "logs", "-l", f"app={app}", "--since-time", since,
+               "--tail=-1", "--max-log-requests=10"]
+    out = subprocess.run(cmd, capture_output=True, text=True).stdout
     counts = {}
     for line in out.splitlines():
         try:
@@ -126,8 +159,8 @@ def run_timeline(start, stop_event):
         while time.time() - start < at:
             if stop_event.wait(0.2):
                 return
-        log("chaos: docker compose " + " ".join(args))
-        compose(args)
+        log("chaos: " + args.__name__.replace("_", " "))
+        args()
 
 
 def main():
@@ -139,13 +172,16 @@ def main():
 
     run = time.strftime("%Y%m%d%H%M%S")
     prefix = f"chaos-{run}-"
-    normal_env = {k: v for k, v in os.environ.items() if k not in CHAOS_ENV}
-    chaos_env = {**normal_env, **CHAOS_ENV}
+    normal_env = {k: v for k, v in os.environ.items() if k not in PROVIDER_CHAOS}
+    chaos_env = {**normal_env, **PROVIDER_CHAOS}
 
-    since = time.strftime("%Y-%m-%dT%H:%M:%S")
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     try:
-        log(f"chaos settings, {WORKERS} workers: {CHAOS_ENV}")
-        compose(["up", "-d", "--scale", f"worker={WORKERS}", "api", "worker", "provider"], env=chaos_env)
+        log(f"chaos settings, {WORKERS} workers: {PROVIDER_CHAOS} {WORKER_CHAOS}")
+        compose(["up", "-d", "provider"], env=chaos_env)
+        kubectl(["set", "env", "deployment/worker", *[f"{k}={v}" for k, v in WORKER_CHAOS.items()]])
+        kubectl(["scale", "deployment/worker", f"--replicas={WORKERS}"])
+        kubectl(["rollout", "status", "deployment/worker", "--timeout=180s"])
         time.sleep(5)
 
         # --- send ---
@@ -176,7 +212,8 @@ def main():
         stop_timeline.set()
         timeline.join()
         # Whatever the timeline did not get to, bring everything back up.
-        compose(["start", "postgres", "worker"])
+        start_postgres()
+        start_workers()
 
         # --- wait until settled ---
         deadline = time.time() + args.settle_timeout
@@ -236,9 +273,11 @@ def main():
             print("examples:", (succeeded_unpaid + paid_but_failed)[:5])
         return 0 if all(ok for _, ok in checks) else 1
     finally:
-        log("back to normal settings, 1 worker")
+        log(f"back to normal settings, {NORMAL_WORKERS} workers")
         compose(["start", "postgres"], env=normal_env)
-        compose(["up", "-d", "--scale", "worker=1", "api", "worker", "provider"], env=normal_env)
+        compose(["up", "-d", "provider"], env=normal_env)
+        kubectl(["set", "env", "deployment/worker", *[f"{k}-" for k in WORKER_CHAOS]])
+        kubectl(["scale", "deployment/worker", f"--replicas={NORMAL_WORKERS}"])
 
 
 if __name__ == "__main__":

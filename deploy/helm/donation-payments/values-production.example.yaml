@@ -9,11 +9,7 @@ image:
   repository: <registry>/donation-payments   # pushed by your CI
   tag: <git-sha>
 
-# Managed services instead of the in-cluster single instances.
-postgres:
-  enabled: false
-nats:
-  enabled: false
+# The company's managed services.
 database:
   host: <managed-postgres-endpoint>
   sslmode: require
