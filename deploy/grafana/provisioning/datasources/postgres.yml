@@ -1,0 +1,17 @@
+# The donations database, for exact business counts (Prometheus counters are
+# for rates and alerts; their totals over a range are estimates).
+# Local default credentials, the same as in docker-compose.yml.
+apiVersion: 1
+datasources:
+  - name: Donations DB
+    uid: postgres
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: postgres:5432
+    user: donation
+    jsonData:
+      database: donation
+      sslmode: disable
+      postgresVersion: 1700
+    secureJsonData:
+      password: donation-dev
