@@ -164,7 +164,12 @@ in one transaction, so an event is never recorded without its effect. → [`inte
 ### What about card data and secrets?
 
 Card data never touches this system: donations hold an amount, a currency and a campaign; provider events hold the provider's charge ID.
-Secrets come from the environment (Kubernetes Secrets); nothing real is in the repository. Every change is scanned:
+No password is in the repository or the Helm chart. In Kubernetes they live in a secret store (Vault in the local cluster)
+and reach the pods through External Secrets Operator, which logs in with a short-lived service account token and may read one
+path only; another service account, another path or a token for another audience is refused. When Vault is down, the pods keep
+the last values and keep taking payments. Moving to a company's Vault, AWS Secrets Manager or Yandex Lockbox changes one
+SecretStore, not the application. → [README: infrastructure](../README.md#infrastructure-how-it-fits-into-a-company)
+Every change is scanned:
 `govulncheck` for vulnerabilities our code can reach, `trivy` for the image. Both found real issues on their first run,
 fixed by updating Go and a dependency.
 
@@ -200,8 +205,8 @@ and a retry topic).
 
 ### What would production need on top of this?
 
-A managed database with replicas across zones and backups; a three-node JetStream cluster; a migration tool; secrets from a
-secret store with rotation; autoscaling workers on queue lag (KEDA) instead of CPU; Alertmanager routing alerts to the team's chat and pager.
+A managed database with replicas across zones and backups; a three-node JetStream cluster; a migration tool; the company's
+secret store behind the same External Secrets setup, with dynamic database credentials and pods restarted on a secret change; autoscaling workers on queue lag (KEDA) instead of CPU; Alertmanager routing alerts to the team's chat and pager.
 The application code does not change.
 
 ---

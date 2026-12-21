@@ -135,6 +135,97 @@ sequenceDiagram
 Status changes follow fixed rules (`pending → succeeded | failed | unknown`, `unknown → succeeded | failed`) and are checked
 inside the `UPDATE` itself, so the worker, a webhook and reconciliation can race without overwriting a final status.
 
+## Infrastructure: how it fits into a company
+
+The system is split along the line most companies already draw between a platform team and a product team.
+The **platform** gives a cluster spread over zones, a secret store, monitoring and managed data services; the **application**
+arrives as one Helm chart that asks for them by name and never carries a password.
+
+```mermaid
+flowchart TB
+    subgraph platform ["Platform: provided once, shared by all teams"]
+        direction LR
+        k8s["Kubernetes<br/>nodes in 3 zones"]
+        store[("Secret store<br/>Vault · AWS Secrets Manager<br/>Yandex Lockbox")]
+        eso["External Secrets<br/>Operator"]
+        sstore["SecretStore<br/>where the store is, how to log in"]
+        mon["Prometheus + Grafana<br/>Alertmanager"]
+        data[("Managed Postgres<br/>JetStream cluster")]
+    end
+
+    subgraph app ["Application: one Helm chart, one values file per environment"]
+        direction LR
+        es["ExternalSecret<br/>which values, at which path"]
+        secret["Secret<br/>donation-secrets"]
+        api["api × 3<br/>one per zone · PDB · HPA"]
+        worker["worker × 3<br/>one per zone · PDB"]
+    end
+
+    store --> eso
+    sstore -.-> eso
+    es -.-> eso
+    eso -->|creates and refreshes| secret
+    secret --> api
+    secret --> worker
+    api --> data
+    worker --> data
+    mon -->|scrapes /metrics| api
+    mon -->|scrapes /metrics| worker
+
+    classDef plat fill:#e7f5ff,stroke:#1971c2,color:#0b3d6b
+    classDef appc fill:#d3f9d8,stroke:#2b8a3e,color:#1b4332
+    class k8s,store,eso,sstore,mon,data plat
+    class es,secret,api,worker appc
+```
+
+**Secrets, end to end.** No password is in the repository, in the chart or in a values file. The chain is the one
+a company would run, and it runs in the local cluster too ([`scripts/k8s-up.sh`](scripts/k8s-up.sh)):
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Sec as Security team<br/>(locally: k8s-up.sh)
+    participant V as Vault
+    participant E as External Secrets<br/>Operator
+    participant K as Kubernetes API
+    participant P as api / worker pods
+    Sec->>V: write secret/donations (db-password, webhook-secret)
+    E->>K: short-lived token for service account vault-reader, audience "vault"
+    E->>V: log in with that token (Kubernetes auth, role "donations")
+    V->>K: TokenReview: is this token real, whose is it?
+    V-->>E: read-only access to secret/donations, nothing else
+    E->>K: create / update Secret donation-secrets (every minute)
+    P->>K: read the Secret at start
+```
+
+What was checked on the running cluster:
+
+| Situation | What happens |
+|---|---|
+| Another service account in the same namespace logs in to Vault | refused (403) |
+| `vault-reader` asks for a path other than `secret/donations` | refused (403) |
+| A token issued for another audience is replayed against Vault | refused (403) |
+| A value is changed in Vault | the Secret in the cluster follows within 40 s; pods pick it up on restart (webhooks signed with the new value accepted) |
+| Vault is down | the Secret keeps its last value; pods restart and payments go through |
+| Vault comes back empty | the Secret is not wiped; the error is visible on the `ExternalSecret` |
+
+Locally Vault runs in dev mode (in memory, one pod): the passwords and its root token are generated once into a git-ignored
+file and written to Vault on every run. Vault is under the BSL licence; [OpenBao](https://openbao.org), its open-source fork, works the same here.
+
+**Plugging it into a company.** Copy [`values-production.example.yaml`](deploy/helm/donation-payments/values-production.example.yaml),
+fill in a handful of values; nothing in the templates or the code changes:
+
+| Piece | Here | In a company | What to change |
+|---|---|---|---|
+| Kubernetes | kind, three nodes labelled as zones | EKS, GKE, Yandex Managed Kubernetes: nodes carry `topology.kubernetes.io/zone` already | nothing |
+| Secrets | Vault in dev mode in the cluster | the company's Vault, AWS Secrets Manager, Yandex Lockbox | a `ClusterSecretStore` from the platform team; `externalSecret.secretStoreRef`, `remotePath` |
+| Database | Postgres StatefulSet in one zone | managed Postgres with replicas across zones | `postgres.enabled=false`, `database.host`, `sslmode=require` |
+| Queue | one NATS pod | 3-node JetStream cluster, R3 streams | `nats.enabled=false`, `natsUrl` |
+| Payment provider | mock with injected faults | the provider's test mode, then live | `providerUrl`, and a client for its API ([one interface](internal/payment/processor.go)) |
+| Images | built locally, loaded into kind | the company registry, pushed by CI | `image.repository`, `image.tag` |
+| Deploys | `scripts/k8s-up.sh` | GitOps (Argo CD, Flux) or `helm upgrade` from CI | a values file per environment |
+| Monitoring | Prometheus and Grafana in Docker Compose | the company's Prometheus stack | pods carry scrape annotations; load [`alerts.yml`](deploy/prometheus/alerts.yml) and the [dashboards](deploy/grafana/dashboards) |
+
 ## Results
 
 ### Chaos check: 1000 donations under failures
@@ -331,16 +422,11 @@ scripts/zone-drain.sh               # drain zone-a under the 20x peak and check 
 kind delete cluster --name donations
 ```
 
-The Helm chart ([`deploy/helm/donation-payments`](deploy/helm/donation-payments)) installs the same way into any cluster.
-Its defaults are production-shaped: no passwords in values (it refuses to install without them, or takes an existing Secret
-from External Secrets or Vault), and Postgres, NATS and the mock provider can each be switched off in favour of managed services:
+`k8s-up.sh` also installs Vault and External Secrets Operator into the cluster and keeps the generated passwords in the
+git-ignored `.kind-secrets`. To install into another cluster, see [how it fits into a company](#infrastructure-how-it-fits-into-a-company):
 
 ```bash
-helm install donations deploy/helm/donation-payments -n donations \
-  --set secrets.existingSecret=donation-secrets \
-  --set postgres.enabled=false --set database.host=<managed-postgres-endpoint> --set database.sslmode=require \
-  --set nats.enabled=false --set natsUrl=nats://<jetstream-cluster>:4222 \
-  --set providerUrl=https://<payment-provider>
+helm install donations deploy/helm/donation-payments -n donations -f values-production.yaml
 ```
 
 Every setting is listed in [`.env.example`](.env.example).
@@ -385,8 +471,8 @@ Go standard library and `trivy` found one in a NATS dependency, fixed by updatin
   (`docker compose exec -T postgres psql -U donation -d donation < migrations/00N_*.sql`). A real deployment needs a migration tool.
 - **The API's HPA scales on CPU.** It is enough for a handler that only writes to Postgres; the worker should scale on
   queue lag, which needs KEDA or a custom metrics adapter and is not set up here.
-- **Local defaults.** The database password (also in the Grafana data source) and the webhook secret in `docker-compose.yml` are local defaults for the stack;
-  real values belong in a secret store.
+- **Local defaults in Docker Compose.** The database password (also in the Grafana data source and the CI test database) and the webhook secret
+  in `docker-compose.yml` are local defaults for the laptop stack. The Kubernetes setup has none: its passwords come from Vault.
 
 ## Layout
 
@@ -408,7 +494,7 @@ Go standard library and `trivy` found one in a NATS dependency, fixed by updatin
 | `load/donations.js` | k6 load test |
 | `.github/workflows` | CI (lint, tests, vulnerability scans, image), chaos check, zone drain in kind |
 | `deploy/helm/donation-payments` | Helm chart: API, workers, PDB, HPA, zone spread; in-cluster Postgres, NATS and mock provider, each optional |
-| `deploy/kind` | the 3-zone kind cluster |
+| `deploy/kind` | the 3-zone kind cluster, Vault settings, the SecretStore, the k6 job for the zone drain |
 | `docs/runbooks.md`, `docs/postmortems.md` | what to do for each alert; problems found and how they were fixed |
 | `deploy/prometheus`, `deploy/grafana` | Prometheus config, alert rules and their tests, Grafana provisioning and dashboards |
 | `scripts/k8s-up.sh`, `scripts/zone-drain.sh` | bring up kind, drain a zone under load |
