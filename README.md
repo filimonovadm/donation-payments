@@ -31,29 +31,21 @@ how it survives a peak and a zone loss, and what adopting it with another provid
 *A chaos run, 400 donations, on the "Chaos run" dashboard. The provider loses half of its answers; workers stop; Postgres goes down
 and clients retry with the same key; the queue then drains to zero. All 7 checks pass: no double charge, nothing lost.*
 
-## The problem
+## What can go wrong
 
-Fundraising traffic is spiky: a campaign launch or Giving Tuesday brings 20× the usual load within minutes.
-Payment providers time out and send duplicate webhooks, and clients retry. Three failures matter most:
+Fundraising traffic is spiky: a campaign launch or Giving Tuesday brings 20× the usual load within minutes, while payment
+providers time out, send webhooks twice and clients retry. Each row is something that happens in real payments, what stops it
+from costing a donor or an NPO money, and where that is proven.
 
-- **Double charge.** A retried request turns into a second payment.
-- **Lost payment.** A donation is accepted but never reaches the provider, or the provider charged and we have no record of it.
-- **Downtime at the peak.** A deploy, a node or a zone failure drops donations at the moment they matter most.
-
-## How the design handles it
-
-| Risk | Decision | State |
+| What can happen | What protects the donor | Proof |
 |---|---|---|
-| Double charge | `Idempotency-Key` on every request, enforced by a unique index and `INSERT … ON CONFLICT DO NOTHING`. The same key goes to the provider, so every hop is idempotent. | done |
-| Task lost between DB and queue | Transactional outbox: the donation and its task commit together; a relay publishes at-least-once and JetStream drops duplicates by message ID. | done |
-| Provider down or slow | Retries with exponential backoff and jitter; a circuit breaker stops calls and pauses the queue consumer while the provider is down. | done |
-| Provider timeout: charged or not? | `unknown` is a first-class status. No blind retry: the answer comes from the provider's webhook or from reconciliation. | done |
-| Duplicate or forged webhooks | HMAC-SHA256 signature with a timestamp, idempotency by `event_id`; the event is stored and applied in one transaction. | done |
-| Anything the normal path missed | Reconciliation every minute asks the provider about `unknown` and stuck `pending` donations and settles or requeues them. | done |
-| Peaks | The API only writes to Postgres; the queue absorbs the peak and workers scale out. Load-tested at 20×. | done |
-| Deploys | Readiness goes red and traffic drains before shutdown; workers hand unfinished tasks back to the queue. | done |
-| Zone loss | Kubernetes across 3 zones: one API and one worker per zone, PDB, HPA, `preStop` before shutdown. A zone drained at the peak: 0 failed requests. | done (kind) |
-| Secrets | None in git or the Helm chart: in Kubernetes they come from Vault through External Secrets Operator. | done (kind) |
+| The donor clicks twice, or the network repeats the request | One donation per `Idempotency-Key`; the same key goes to the provider, so a repeat is never a second charge | 50 parallel requests with one key make one donation ([test](internal/donation/postgres_test.go)); [chaos run](docs/results.md#chaos-check-1000-donations-under-failures): 0 double charges |
+| The service crashes or the queue is down right after a donation is accepted | The donation and its payment task are saved in one transaction and sent on once the queue is back | [outbox tests](internal/donation/postgres_test.go); [queue outage drill](docs/operations.md): paid within seconds after recovery |
+| The provider charged the card, but its answer got lost | The donation is marked "unknown" instead of being charged again; the provider's webhook or a reconciliation check settles it | [chaos run](docs/results.md#chaos-check-1000-donations-under-failures) with half the answers lost: every status matches the provider's records |
+| The provider is down | Payments wait in the queue and retry with growing pauses; calls stop while it is down, so it is not flooded when it comes back | [breaker tests](internal/payment/breaker_test.go); chaos run: nothing left in progress |
+| A forged or repeated webhook | Webhooks are signed; each event is applied once | [signature tests](internal/webhook/signature_test.go); chaos run: duplicate webhooks dropped |
+| A campaign brings a 20× peak | The API only saves the donation and answers; payments queue up and workers catch up | [load test](docs/results.md#load-a-20-peak): 0 errors, p95 under 4 ms |
+| A deploy, or the loss of a whole availability zone | One copy per zone, taken out one at a time, finishing requests in flight | [zone drain at the peak](docs/results.md#zone-loss-drain-a-zone-at-the-peak): 0 failed requests out of ~10,400 |
 
 **Scope.** The payment provider and the zones are emulated: a mock provider with configurable faults (it honours idempotency keys,
 charges and then loses the answer, sends webhooks late and twice) and a kind cluster whose three nodes are labelled as zones.
