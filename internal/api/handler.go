@@ -24,6 +24,9 @@ const (
 	maxKeyLen        = 255
 	maxAmountMinor   = 100_000_000
 	webhookTolerance = 5 * time.Minute
+	// A stopped database may not refuse connections: without a limit the
+	// donor waits until their own client gives up.
+	defaultDBTimeout = 3 * time.Second
 )
 
 var (
@@ -36,11 +39,28 @@ type Server struct {
 	log           *slog.Logger
 	webhookSecret []byte
 	shuttingDown  atomic.Bool
+	DBTimeout     time.Duration
 }
 
 // New: with an empty webhookSecret every webhook is refused.
 func New(store donation.Store, log *slog.Logger, webhookSecret []byte) *Server {
-	return &Server{store: store, log: log, webhookSecret: webhookSecret}
+	return &Server{store: store, log: log, webhookSecret: webhookSecret, DBTimeout: defaultDBTimeout}
+}
+
+func (s *Server) dbContext(r *http.Request) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(r.Context(), s.DBTimeout)
+}
+
+// dbError answers 503 when the database did not answer in time: a retry with
+// the same key is safe. Other errors are 500.
+func (s *Server) dbError(w http.ResponseWriter, log *slog.Logger, msg string, err error) {
+	log.Error(msg, "err", err)
+	if errors.Is(err, context.DeadlineExceeded) {
+		w.Header().Set("Retry-After", "1")
+		writeError(w, http.StatusServiceUnavailable, "database is not answering, retry with the same Idempotency-Key")
+		return
+	}
+	writeError(w, http.StatusInternalServerError, "internal error")
 }
 
 // SetShuttingDown turns /readyz to 503.
@@ -108,14 +128,15 @@ func (s *Server) createDonation(w http.ResponseWriter, r *http.Request) {
 	}
 
 	n := donation.Input{AmountMinor: req.AmountMinor, Currency: req.Currency, CampaignID: req.CampaignID}
-	d, created, err := s.store.Create(r.Context(), key, requestHash(n), n)
+	ctx, cancel := s.dbContext(r)
+	defer cancel()
+	d, created, err := s.store.Create(ctx, key, requestHash(n), n)
 	switch {
 	case errors.Is(err, donation.ErrKeyReuse):
 		writeError(w, http.StatusUnprocessableEntity, "Idempotency-Key was already used with a different request")
 		return
 	case err != nil:
-		s.log.Error("create donation", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal error")
+		s.dbError(w, s.log, "create donation", err)
 		return
 	}
 
@@ -128,13 +149,14 @@ func (s *Server) createDonation(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getDonation(w http.ResponseWriter, r *http.Request) {
-	d, err := s.store.Get(r.Context(), r.PathValue("id"))
+	ctx, cancel := s.dbContext(r)
+	defer cancel()
+	d, err := s.store.Get(ctx, r.PathValue("id"))
 	switch {
 	case errors.Is(err, donation.ErrNotFound):
 		writeError(w, http.StatusNotFound, "donation not found")
 	case err != nil:
-		s.log.Error("get donation", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal error")
+		s.dbError(w, s.log, "get donation", err)
 	default:
 		writeJSON(w, http.StatusOK, d)
 	}
@@ -203,13 +225,14 @@ func (s *Server) providerWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dup, changed, err := s.store.ApplyEvent(r.Context(), donation.ProviderEvent{
+	ctx, cancel := s.dbContext(r)
+	defer cancel()
+	dup, changed, err := s.store.ApplyEvent(ctx, donation.ProviderEvent{
 		ID: ev.ID, IdempotencyKey: ev.IdempotencyKey, Status: status, Payload: body,
 	})
 	if err != nil {
-		log.Error("apply webhook", "err", err)
 		metrics.WebhookEvents.WithLabelValues("error").Inc()
-		writeError(w, http.StatusInternalServerError, "internal error")
+		s.dbError(w, log, "apply webhook", err) // the provider sends it again
 		return
 	}
 	if dup {

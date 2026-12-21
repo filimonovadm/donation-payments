@@ -1,14 +1,17 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/filimonovadm/donation-payments/internal/donation"
 )
@@ -163,5 +166,51 @@ func TestMetrics_ServedAndCountRequests(t *testing.T) {
 	}
 	if want := `http_requests_total{code="201",route="POST /donations"}`; !strings.Contains(rec.Body.String(), want) {
 		t.Fatalf("/metrics has no %s", want)
+	}
+}
+
+// hangingStore answers nothing until ctx is done, like a database host that
+// is gone without refusing connections.
+type hangingStore struct{ donation.Store }
+
+func (hangingStore) Create(ctx context.Context, _, _ string, _ donation.Input) (donation.Donation, bool, error) {
+	<-ctx.Done()
+	return donation.Donation{}, false, fmt.Errorf("begin: %w", ctx.Err())
+}
+
+func (hangingStore) Get(ctx context.Context, _ string) (donation.Donation, error) {
+	<-ctx.Done()
+	return donation.Donation{}, fmt.Errorf("get: %w", ctx.Err())
+}
+
+func TestDatabaseNotAnswering_FastRetryableAnswer(t *testing.T) {
+	s := New(hangingStore{donation.NewMemory()}, slog.New(slog.NewTextHandler(io.Discard, nil)), webhookSecret)
+	s.DBTimeout = 50 * time.Millisecond
+	h := s.Routes()
+
+	for name, req := range map[string]*http.Request{
+		"create": func() *http.Request {
+			r := httptest.NewRequest(http.MethodPost, "/donations", strings.NewReader(okBody))
+			r.Header.Set("Idempotency-Key", "k1")
+			return r
+		}(),
+		"get": httptest.NewRequest(http.MethodGet, "/donations/abc", nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				done <- rec
+			}()
+			select {
+			case rec := <-done:
+				if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+					t.Fatalf("got %d, Retry-After %q; want 503 with Retry-After", rec.Code, rec.Header().Get("Retry-After"))
+				}
+			case <-time.After(time.Second):
+				t.Fatal("no answer within 1s: the request waits for the database without a limit")
+			}
+		})
 	}
 }

@@ -13,7 +13,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 
 {{/* DATABASE_URL; the password comes from the DB_PASSWORD env var. */}}
 {{- define "dp.databaseUrl" -}}
-postgres://{{ .Values.database.user }}:$(DB_PASSWORD)@{{ .Values.database.host }}:5432/{{ .Values.database.name }}?sslmode={{ .Values.database.sslmode }}
+postgres://{{ .Values.database.user }}:$(DB_PASSWORD)@{{ .Values.database.host }}:5432/{{ .Values.database.name }}?sslmode={{ .Values.database.sslmode }}&connect_timeout=2
 {{- end }}
 
 {{/* One pod per zone; see the comments in api.yaml. */}}
