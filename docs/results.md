@@ -41,6 +41,29 @@ every donation ended succeeded or declined, none is still in progress. While Pos
 within 3 seconds (orange; bottom panel) and the widget retried with the same key, so no donor was charged twice. Lost provider
 answers show in the payment result time: those donations waited for a late webhook or reconciliation.*
 
+## Without the safeguards
+
+The same chaos run against a version that keeps the queue, the retries and the circuit breaker but has none of the payment
+safeguards. Four changes, made on a throwaway branch:
+
+- the API treats every request as a new donation (the `Idempotency-Key` is not used to find a repeat);
+- the worker sends each attempt to the provider without an idempotency key;
+- a provider timeout is retried at once instead of becoming `unknown`;
+- reconciliation is off, so webhooks and the provider's records settle nothing.
+
+Run once, on the same sandbox; counted per donor by matching the provider's charges to our donations. 1,000 donors, the same faults as above:
+
+| | Queue only | This design |
+|---|---|---|
+| Donation records | 1,110 (110 donors got two, from their own retries) | 1,000 |
+| Donors charged more than once | 340 | 0 |
+| Extra charges / amount | 670 / €33,215 | 0 |
+| Charged, but not shown as paid | 28 | 0 |
+| Without a final result after 10 minutes | 456 (208 never charged) | 0 |
+
+Most of the damage comes from the lost answers: the naive worker retries a timeout as a new payment, and the provider,
+which charged the first one, charges again. Real providers lose far fewer answers than half, but each one costs the same.
+
 ## Load: a 20× peak
 
 [`donations.js`](../sandbox/checks/load/donations.js) (k6): 5 requests/s, then 100 requests/s for a minute; 10% of requests are repeated with the same key.

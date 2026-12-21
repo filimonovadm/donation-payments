@@ -13,24 +13,41 @@
 Payment intake backend for online fundraising. Donors give to non-profits through a widget embedded on the NPO's site,
 and the backend must accept every donation exactly once: through traffic peaks, payment provider failures and the loss of a whole availability zone.
 
-I designed this system and built it end to end: API, data model, queueing, failure handling, observability and load testing.
-**At a glance.** Every number comes from a script in this repo and can be re-run; tables and screenshots are in **[Results](docs/results.md)**.
+The point is a payment path that never loses a donation or charges a donor twice, and the evidence that it does not.
+The right column comes from scripts in this repo and can be re-run; the left one from a run of a version with the four
+changes listed in **[Results](docs/results.md)**, where the details are.
 
-- **0 double charges, 0 lost donations** in a chaos run: 1,000 donations, 50% provider timeouts, 10% errors, duplicate and late webhooks,
-  workers stopped and Postgres down mid-run. Checked against the provider's own records.
-- **20× traffic peak** (5 → 100 requests/s): p95 under 4 ms, 0 errors. The peak becomes a queue, not an outage.
-- **A whole availability zone drained at the peak** in Kubernetes: 0 failed requests out of ~10,400. Runs in CI on every change to the cluster setup.
-- **8 alerts on donations and payments, each unit-tested**: a queue outage fired an alert in 2 minutes while donors noticed nothing.
-- **Every safeguard is tested by breaking it**: remove the unique index, the PDB or the signature check, and a test or a check goes red.
+**Same failures, with and without the safeguards.** 1,000 donations while the provider loses half of its answers, fails
+1 call in 10 and sends webhooks twice, workers stop and the database goes down. Both versions have the same queue and retries;
+the left one has none of the safeguards described below.
+
+| | Queue only | This design |
+|---|---|---|
+| Donors charged more than once | **340** (670 extra charges, €33,215) | **0** |
+| Charged, but not shown as paid | **28** | **0** |
+| Donations without a final result after 10 minutes | **456** | **0** |
+| Failed requests while a whole zone is drained at a 20× peak (one API replica, no PDB) | **64.5%** | **0** of ~10,400 |
+
+Half the answers lost is far more than a real provider loses, but every lost answer is a possible double charge without them.
+
+**What the operations side adds:**
+
+- **Failures are injected, not hoped for.** The chaos check runs in CI every week and checks every donation against the provider's
+  own records; every safeguard is tested by breaking it.
+- **No downtime on deploys and zone loss.** One pod per zone, a PDB and graceful shutdown; a zone drained at the 20× peak runs in CI.
+- **Monitoring counts donations, not CPU.** SLOs on acceptance and on the payment result; 8 alerts, each unit-tested: a queue outage
+  fired an alert in 2 minutes while donors noticed nothing.
+- **Ready for an incident.** A runbook for every alert and six postmortems of problems the checks found.
+- **Fits a company platform.** A Helm chart, secrets from Vault through External Secrets, managed services outside the cluster;
+  CI scans the code and the image for vulnerabilities and pins every action.
 
 **[FAQ](docs/FAQ.md)**: can a donor be charged twice, what happens when the provider times out or the database goes down,
 how it survives a peak and a zone loss, and what adopting it with another provider or database takes.
 
 ![A chaos run on the business dashboard](docs/images/chaos.gif)
 
-*1,000 donations while things break: the payment provider loses half of its answers, payment processing stops, the database
-goes down. The banner says what is broken at that moment; the counts come from the database. Payments in progress pile up
-and then return to zero: every donation ends paid or declined by the bank, none is lost or charged twice.*
+*The run of this design, as the business dashboard showed it, and the comparison at the end. The banner says what is broken at that moment; the counts
+come from the database. Payments pile up while things break and every one ends paid or declined by the bank.*
 
 ## What can go wrong
 
