@@ -5,7 +5,9 @@
   "name": "donation-payments",
   "image": "mcr.microsoft.com/devcontainers/go:2-1.27-bookworm",
   "features": {
-    "ghcr.io/devcontainers/features/docker-in-docker:2": {}
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {},
+    // Lets `gh codespace ssh` work from a local terminal.
+    "ghcr.io/devcontainers/features/sshd:1": {}
   },
   // The stack is seven containers; a 2-core, 8 GB machine is enough.
   "hostRequirements": {
