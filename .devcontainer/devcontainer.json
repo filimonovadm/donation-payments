@@ -1,6 +1,6 @@
 // GitHub Codespaces / Dev Containers: the whole system in the browser.
 // On start sandbox/up.sh brings up the kind cluster with the app and the
-// outside services next to it (about 5 minutes); Grafana opens on its own.
+// outside services next to it (about 10 minutes on 2 cores); Grafana opens on its own.
 // Try:  python3 sandbox/checks/chaos.py -n 300      (about 5 minutes)
 {
   "name": "donation-payments",

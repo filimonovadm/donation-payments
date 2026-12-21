@@ -270,7 +270,7 @@ gave up reconnecting for good after two minutes, and the backlog gauge read 0 ex
 
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/filimonovadm/donation-payments)
 
-The codespace brings up the cluster and the services next to it (about 5 minutes) and opens Grafana. Open the **Chaos run** dashboard, then in
+The codespace brings up the cluster and the services next to it (about 10 minutes on the default 2-core machine) and opens Grafana. Open the **Chaos run** dashboard, then in
 the terminal run `python3 sandbox/checks/chaos.py -n 300` and watch donations survive a lost provider, stopped workers and a database
 outage; the script ends with its 7 checks. A codespace uses the free monthly Codespaces quota of whoever opens it.
 
