@@ -26,10 +26,12 @@ Payment providers time out and send duplicate webhooks, and clients retry. Three
 | Anything the normal path missed | Reconciliation every minute asks the provider about `unknown` and stuck `pending` donations and settles or requeues them. | done |
 | Peaks | The API only writes to Postgres; the queue absorbs the peak and workers scale out. Load-tested at 20×. | done |
 | Deploys | Readiness goes red and traffic drains before shutdown; workers hand unfinished tasks back to the queue. | done |
-| Zone loss | Kubernetes across 3 zones with PDB, HPA and topology spread. | planned |
+| Zone loss | Kubernetes across 3 zones: one API and one worker per zone, PDB, HPA, `preStop` before shutdown. A zone drained at the peak: 0 failed requests. | done (kind) |
 
-**Scope.** The payment provider and the zones are emulated (a mock provider with configurable faults, Docker Compose),
-so the whole system, including failure injection, runs on one machine. No real payments or card data are processed.
+**Scope.** The payment provider and the zones are emulated (a mock provider with configurable faults; Docker Compose,
+or a kind cluster whose three nodes are labelled as zones), so the whole system, including failure injection, runs on one machine.
+In Kubernetes the stateless services are spread over the zones; Postgres, NATS and the provider are single instances in one zone,
+so losing *that* zone is not covered: in production they would be a managed database and a 3-node JetStream cluster. No real payments or card data are processed.
 The mock provider behaves like a real one where it matters: it honours idempotency keys, keeps its charges across restarts,
 charges and then loses the answer, and sends signed webhooks late and twice.
 
@@ -45,7 +47,7 @@ flowchart LR
         lb["Global LB / GeoDNS<br/>health checks"]
     end
 
-    subgraph region ["Region · Docker Compose now, Kubernetes across 3 zones planned"]
+    subgraph region ["Region · Docker Compose or Kubernetes across 3 zones"]
         api["donation-api<br/>Idempotency-Key<br/>outbox relay"]
         db[("Postgres<br/>donations · outbox<br/>provider_events")]
         q[["NATS JetStream<br/>work queue, dedup"]]
@@ -168,6 +170,24 @@ All numbers come from one laptop and a mock provider: they show where the limits
 *The 20× peak with one worker: requests jump to ~110/s while API p95 stays at a few milliseconds; the queue grows to ~7,000
 and the worker drains it at a steady ~18/s. No 5xx, no retries.*
 
+### Zone loss: drain a zone at the peak
+
+[`scripts/zone-drain.sh`](scripts/zone-drain.sh) runs the same k6 peak inside the kind cluster and runs `kubectl drain`
+on the zone-a node on the way up to 100 requests/s. Its API pod and worker pod are evicted and rescheduled into zone-b and zone-c.
+
+| | Result |
+|---|---|
+| Requests during the run | 10,394 |
+| Failed requests | 0 |
+| p95 of `POST /donations` | 3.4–12.6 ms |
+| Donations stored / requests that create one | 9,449 / 9,449 |
+| Left `pending` or `unknown` after the run | 0 |
+
+What makes it work: three API replicas, one per zone (`topologySpreadConstraints`); a PDB that keeps at least two
+available, so a drain evicts one at a time; readiness on `/readyz` and a 5 s `preStop` sleep, so a pod leaves the Service
+before it stops taking requests; and the worker hands unfinished tasks back to the queue on SIGTERM.
+The check was run against a broken setup too: one API replica pinned to zone-a and no PDB gave 64.5% failed requests.
+
 ## Observability
 
 Prometheus scrapes the API and every worker replica; Grafana comes up with a provisioned dashboard.
@@ -207,6 +227,14 @@ python3 scripts/chaos.py                                                # the fu
 docker compose --profile load run --rm k6                               # the load test (~3 min)
 ```
 
+In Kubernetes (needs [kind](https://kind.sigs.k8s.io) and kubectl):
+
+```bash
+scripts/k8s-up.sh                   # cluster with zone-a/b/c, image, metrics-server, the whole system
+scripts/zone-drain.sh               # drain zone-a under the 20x peak and check (~5 min)
+kind delete cluster --name donations
+```
+
 Every setting is listed in [`.env.example`](.env.example).
 
 ## Test
@@ -235,6 +263,8 @@ the test fails.
   "5 failures in a row" is crude: with 50% timeouts it opens often; a failure-rate window would be smoother.
 - **Migrations run on the first start of an empty volume.** On an existing volume new files in `migrations/` are applied by hand
   (`docker compose exec -T postgres psql -U donation -d donation < migrations/00N_*.sql`). A real deployment needs a migration tool.
+- **The API's HPA scales on CPU.** It is enough for a handler that only writes to Postgres; the worker should scale on
+  queue lag, which needs KEDA or a custom metrics adapter and is not set up here.
 - **Local defaults.** The database password and the webhook secret in `docker-compose.yml` are local defaults for the stack;
   real values belong in a secret store.
 
@@ -256,9 +286,11 @@ the test fails.
 | `migrations` | SQL schema |
 | `scripts/chaos.py` | chaos check |
 | `load/donations.js` | k6 load test |
-| `deploy` | Prometheus config, Grafana provisioning and dashboard |
+| `deploy/k8s`, `deploy/kind` | Kubernetes manifests (kustomize) and the 3-zone kind cluster |
+| `deploy/prometheus`, `deploy/grafana` | Prometheus config, Grafana provisioning and dashboard |
+| `scripts/k8s-up.sh`, `scripts/zone-drain.sh` | bring up kind, drain a zone under load |
 
 ## Next
 
-- Kubernetes in kind with three labelled zones: PDB, HPA on queue lag, topology spread, a zone drained under load.
+- Scale the worker on queue lag (KEDA on JetStream consumer pending) instead of a fixed replica count.
 - Two regions behind a health-checked load balancer, with failover.
