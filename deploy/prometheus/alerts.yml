@@ -22,6 +22,7 @@ groups:
         annotations:
           summary: "Only {{ $value | humanizePercentage }} of settled donations succeeded in the last 10 minutes"
           description: "Donors are being turned away. Check provider calls by result and the circuit breaker on the dashboard."
+          runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#donationsuccessratelow"
 
       # Payment tasks pile up in the outbox: the relay cannot publish to the
       # queue (NATS down). Donations are still accepted, but no payment moves.
@@ -33,6 +34,7 @@ groups:
         annotations:
           summary: "{{ $value }} payment tasks have waited in the outbox for over 2 minutes"
           description: "The relay cannot publish to NATS. Donations are accepted, payments do not start."
+          runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#outboxnotpublishing"
 
       # The queue is not draining: workers are down, too few, or blocked.
       # A peak is fine (one worker clears 7,000 tasks in ~7 minutes); a queue
@@ -45,6 +47,7 @@ groups:
         annotations:
           summary: "Over 1000 payment tasks have waited for 15 minutes"
           description: "Workers are not keeping up. Scale the worker or check why it is paused (circuit breaker)."
+          runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#paymentqueuenotdraining"
 
       - alert: NoPaymentWorkers
         expr: absent(up{job="worker"} == 1)
@@ -54,6 +57,7 @@ groups:
         annotations:
           summary: "No payment worker is running"
           description: "Donations are accepted but no payment is processed."
+          runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#nopaymentworkers"
 
       - alert: DonationAPIErrors
         expr: |
@@ -65,6 +69,7 @@ groups:
         annotations:
           summary: "{{ $value | humanizePercentage }} of donation requests fail with 5xx"
           description: "Usually the database. Clients retry with the same key, but donors wait or give up."
+          runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#donationapierrors"
 
       # Open or half-open in every minute for 10 minutes: the provider is
       # down or failing, not a short blip.
@@ -76,6 +81,7 @@ groups:
         annotations:
           summary: "Circuit breaker on {{ $labels.instance }} has not closed for 10 minutes"
           description: "The payment provider is failing. Donations wait as pending; check the provider's status page."
+          runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#paymentproviderunavailable"
 
       # A task used up all retries. Not lost: reconciliation picks the
       # donation up later. But it means a long outage or a bug.
@@ -86,6 +92,7 @@ groups:
         annotations:
           summary: "{{ $value | humanize }} payment tasks ran out of retries in 15 minutes"
           description: "Their donations stay pending until reconciliation settles them. Look for the cause in the worker log."
+          runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#paymentretriesexhausted"
 
       # Reconciliation is the safety net. If it settles a large share of
       # donations, the main path (worker, webhooks) is losing something.
@@ -99,3 +106,4 @@ groups:
         annotations:
           summary: "Reconciliation settled {{ $value | humanizePercentage }} of donations in 30 minutes"
           description: "Webhooks may not be arriving, or tasks are being lost before the worker."
+          runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#reconciliationsettlingtoomuch"

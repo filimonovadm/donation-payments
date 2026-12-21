@@ -1,0 +1,159 @@
+# Runbooks
+
+One section per alert in [`deploy/prometheus/alerts.yml`](../deploy/prometheus/alerts.yml); each alert links here through its
+`runbook_url`. Every section answers the same questions: what is happening, what donors see, what to check, what to do,
+when to escalate.
+
+Commands are for the Kubernetes setup (namespace `donations`). On the Docker Compose stack use `docker compose logs <service>`
+and `docker compose exec postgres psql -U donation -d donation` instead.
+
+Two things hold during every incident below, and they shape every decision:
+
+- **Nothing is lost while you work.** Donations are written to Postgres before the donor gets an answer, payment tasks wait in
+  the outbox or the queue, and reconciliation settles anything left `pending` or `unknown`. Fix the cause; do not repair data by hand.
+- **Never charge again "to be safe".** Retries reuse the idempotency key, so the provider will not charge twice. A manual charge
+  outside the system would.
+
+Useful everywhere:
+
+```bash
+# Where donations stand right now
+kubectl -n donations exec postgres-0 -- psql -U donation -d donation -c \
+  "SELECT status, count(*), min(created_at) AS oldest FROM donations GROUP BY 1"
+# Recent worker events
+kubectl -n donations logs deploy/worker --since=15m | grep -E '"level":"(WARN|ERROR)"'
+```
+
+Dashboards: **Donations: business view** (what donors and the NPO see), **Chaos run** (accepted, waiting, who settles,
+what the provider did), **Donations** (everything).
+
+---
+
+## DonationSuccessRateLow
+
+**What:** fewer than 90% of donations settled in the last 10 minutes succeeded, with enough traffic for that to mean something.
+
+**Donors see:** their payment declined or failed.
+
+**Check:**
+1. "What did the provider do" on the Chaos run dashboard. Many `card declined`: the provider or the bank declines; many
+   `provider error` or `answer lost`: the provider is failing (see [PaymentProviderUnavailable](#paymentproviderunavailable)).
+2. Did a release just go out? `kubectl -n donations rollout history deploy/worker`
+3. A single campaign or currency? `SELECT campaign_id, currency, status, count(*) FROM donations WHERE created_at > now() - interval '30 minutes' GROUP BY 1,2,3`
+
+**Do:**
+- Declines by the provider: contact the provider, check their status page; nothing to fix on our side.
+- After a release: `kubectl -n donations rollout undo deploy/worker`.
+
+**Escalate:** to the provider's support if declines are not explained by card data; to the product team if one campaign is affected.
+
+## OutboxNotPublishing
+
+**What:** payment tasks have waited in the outbox for over 2 minutes. The relay in the API cannot publish to NATS.
+
+**Donors see:** nothing yet. Donations are accepted (`201`); payments do not start, so confirmations from the provider are delayed.
+
+**Check:**
+1. Is NATS up? `kubectl -n donations get pod nats-0`, `kubectl -n donations logs nats-0 --tail=50`
+2. Relay errors: `kubectl -n donations logs deploy/api --since=10m | grep "outbox relay pass failed"`
+3. Is the backlog growing? `outbox_backlog` on the Donations dashboard.
+
+**Do:**
+- Bring NATS back (restart the pod, free its disk if full). The API reconnects on its own, however long the outage, and
+  publishes the backlog within seconds; the alert clears.
+- Do not restart the API "to be sure": it is not needed, and the backlog is safe in Postgres.
+
+**Escalate:** if NATS does not come back in 15 minutes: payments are delayed for every donor, tell the NPO-facing team.
+
+## PaymentQueueNotDraining
+
+**What:** over 1,000 payment tasks have waited for 15 minutes. A campaign peak that drains does not trigger this.
+
+**Donors see:** donation accepted, payment confirmation late.
+
+**Check:**
+1. Are workers taking tasks? `kubectl -n donations logs deploy/worker --since=10m | grep -E "paused|resumed|breaker"`.
+   Paused means the circuit breaker is open: the provider is the problem (see below).
+2. How many workers? `kubectl -n donations get deploy worker`
+3. "Payments completed per second" on the business view: is it flat or zero?
+
+**Do:**
+- Not paused, just slow: scale out, `kubectl -n donations scale deploy/worker --replicas=6`. One worker settles ~18 payments/s,
+  workers scale almost linearly.
+- Paused: follow [PaymentProviderUnavailable](#paymentproviderunavailable). More workers will not help.
+
+**Escalate:** if the queue still grows after scaling out.
+
+## NoPaymentWorkers
+
+**What:** Prometheus sees no running worker for 2 minutes.
+
+**Donors see:** donation accepted, no payment.
+
+**Check:** `kubectl -n donations get pods -l app=worker`, `kubectl -n donations describe deploy worker`,
+logs of the last crash: `kubectl -n donations logs deploy/worker --previous`.
+
+**Do:** fix what keeps them down (crash loop after a release: `rollout undo`; pending pods: node capacity). Tasks wait in
+the queue and are processed when workers return.
+
+**Escalate:** if workers cannot be started in 15 minutes.
+
+## DonationAPIErrors
+
+**What:** over 5% of `POST /donations` fail with 5xx for 5 minutes.
+
+**Donors see:** an error in the widget; the widget retries with the same key, so a retry is safe, but some donors give up.
+
+**Check:**
+1. Postgres: `kubectl -n donations get pod postgres-0`, `kubectl -n donations logs deploy/api --since=10m | grep -i error`.
+   Almost every 5xx here is the database.
+2. Readiness: `kubectl -n donations get pods -l app=api`. Pods that are not ready get no traffic.
+3. A release? `kubectl -n donations rollout history deploy/api`
+
+**Do:** restore the database; `rollout undo` if it started with a release. No data repair is needed: a request either
+committed the donation or did not, and the retry with the same key finishes the job.
+
+**Escalate:** immediately if the database is down: donations are being turned away.
+
+## PaymentProviderUnavailable
+
+**What:** a worker's circuit breaker has not closed for 10 minutes: the provider keeps failing.
+
+**Donors see:** donation accepted, payment `pending` until the provider is back. Nobody is charged twice.
+
+**Check:**
+1. "What did the provider do": `provider error` (5xx), `answer lost` (timeouts), `not called: breaker open`.
+2. The provider's status page.
+3. Worker log: `circuit breaker opened` with the last error.
+
+**Do:**
+- Wait for the provider; workers send one trial call every 30 seconds and resume on their own. Tasks wait in the queue,
+  without spending retries.
+- Do not raise timeouts or switch the breaker off: a hanging provider would then turn every donation into `unknown`.
+
+**Escalate:** to the provider; tell the NPO-facing team if it lasts over 30 minutes.
+
+## PaymentRetriesExhausted
+
+**What (ticket):** a payment task failed 15 times (about 40 minutes) and was dropped from the queue.
+
+**Donors see:** their donation stays `pending` until reconciliation settles it.
+
+**Check:** `kubectl -n donations logs deploy/worker --since=1h | grep "giving up"` for the idempotency key and the error.
+
+**Do:** nothing urgent: reconciliation finds `pending` donations older than an hour, asks the provider, and settles or requeues them.
+Find out why the task kept failing: a long outage explains it; a single key failing every time is a bug.
+
+## ReconciliationSettlingTooMuch
+
+**What (ticket):** reconciliation settled over 10% of donations in 30 minutes. It is the safety net; the main path
+(worker and webhooks) should settle almost everything.
+
+**Donors see:** nothing wrong, but their confirmation arrives minutes late.
+
+**Check:**
+1. Webhooks arriving? `webhook_events_total` by result on the Donations dashboard; many `rejected` (bad signature): the webhook secret
+   was rotated on one side only.
+2. Many `unknown`? The provider is slow and answers are lost; see "answer lost" on the Chaos run dashboard.
+
+**Do:** fix webhook delivery (endpoint reachable, secrets match). The donations themselves are fine: reconciliation settled them.

@@ -23,6 +23,7 @@ tests:
             exp_annotations:
               summary: "Only 60% of settled donations succeeded in the last 10 minutes"
               description: "Donors are being turned away. Check provider calls by result and the circuit breaker on the dashboard."
+              runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#donationsuccessratelow"
 
   - name: 95% succeed -> no alert
     interval: 1m
@@ -67,6 +68,7 @@ tests:
             exp_annotations:
               summary: "20 payment tasks have waited in the outbox for over 2 minutes"
               description: "The relay cannot publish to NATS. Donations are accepted, payments do not start."
+              runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#outboxnotpublishing"
 
   - name: outbox emptied every pass -> no alert
     interval: 1m
@@ -108,6 +110,7 @@ tests:
             exp_annotations:
               summary: "Over 1000 payment tasks have waited for 15 minutes"
               description: "Workers are not keeping up. Scale the worker or check why it is paused (circuit breaker)."
+              runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#paymentqueuenotdraining"
 
   # --- workers ----------------------------------------------------------------
   - name: the last worker is gone -> page
@@ -126,6 +129,7 @@ tests:
             exp_annotations:
               summary: "No payment worker is running"
               description: "Donations are accepted but no payment is processed."
+              runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#nopaymentworkers"
 
   - name: one of two workers is gone -> no alert
     interval: 1m
@@ -155,6 +159,7 @@ tests:
             exp_annotations:
               summary: "16.67% of donation requests fail with 5xx"
               description: "Usually the database. Clients retry with the same key, but donors wait or give up."
+              runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#donationapierrors"
 
   # --- provider ---------------------------------------------------------------
   - name: breaker keeps reopening for 10 minutes -> page
@@ -170,6 +175,7 @@ tests:
             exp_annotations:
               summary: "Circuit breaker on w1:9100 has not closed for 10 minutes"
               description: "The payment provider is failing. Donations wait as pending; check the provider's status page."
+              runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#paymentproviderunavailable"
 
   - name: breaker opens once and closes -> no alert
     interval: 1m
@@ -195,6 +201,7 @@ tests:
             exp_annotations:
               summary: "1 payment tasks ran out of retries in 15 minutes"
               description: "Their donations stay pending until reconciliation settles them. Look for the cause in the worker log."
+              runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#paymentretriesexhausted"
 
   - name: reconciliation settles a third of donations -> ticket
     interval: 1m
@@ -211,6 +218,7 @@ tests:
             exp_annotations:
               summary: "Reconciliation settled 33.33% of donations in 30 minutes"
               description: "Webhooks may not be arriving, or tasks are being lost before the worker."
+              runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#reconciliationsettlingtoomuch"
 
   - name: reconciliation settles 2% -> no alert
     interval: 1m
