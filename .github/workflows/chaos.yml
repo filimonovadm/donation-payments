@@ -1,6 +1,6 @@
 name: Chaos
 
-# Brings up the compose stack and runs scripts/chaos.py: 1,000 donations
+# Brings up the system (kind cluster + outside services) and runs scripts/chaos.py: 1,000 donations
 # with 50% provider timeouts, errors, declines, duplicate and late
 # webhooks, workers stopped and Postgres down mid-run. Passes only if no
 # donation is duplicated, lost or left open, and our statuses match the
@@ -22,6 +22,9 @@ on:
       - migrations/**
       - scripts/chaos.py
       - docker-compose.yml
+      - deploy/helm/**
+      - local/**
+      - scripts/k8s-up.sh
       - Dockerfile
       - .github/workflows/chaos.yml
 
@@ -35,12 +38,19 @@ concurrency:
 jobs:
   chaos:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
+    env:
+      KIND_VERSION: v0.33.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Start the stack
-        run: docker compose up -d --build --wait postgres nats provider api worker
+      - name: Install kind
+        run: |
+          curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          sudo install kind /usr/local/bin/kind
+
+      - name: Bring up the system
+        run: scripts/k8s-up.sh
 
       - name: Chaos run
         env:
@@ -49,4 +59,8 @@ jobs:
 
       - name: Logs on failure
         if: failure()
-        run: docker compose logs --tail=80 api worker provider postgres
+        run: |
+          kubectl --context kind-donations -n donations get pods -o wide
+          kubectl --context kind-donations -n donations logs -l app=api --tail=40 --prefix
+          kubectl --context kind-donations -n donations logs -l app=worker --tail=40 --prefix
+          docker compose logs --tail=40 provider postgres

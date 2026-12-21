@@ -1,20 +1,23 @@
 // GitHub Codespaces / Dev Containers: the whole system in the browser.
-// On start it builds and runs the compose stack; Grafana opens on its own.
+// On start scripts/k8s-up.sh brings up the kind cluster with the app and the
+// outside services next to it (about 5 minutes); Grafana opens on its own.
 // Try:  python3 scripts/chaos.py -n 300      (about 5 minutes)
 {
   "name": "donation-payments",
   "image": "mcr.microsoft.com/devcontainers/go:2-1.27-bookworm",
   "features": {
     "ghcr.io/devcontainers/features/docker-in-docker:2": {},
+    "ghcr.io/devcontainers/features/kubectl-helm-minikube:1": {"minikube": "none"},
     // Lets `gh codespace ssh` work from a local terminal.
     "ghcr.io/devcontainers/features/sshd:1": {}
   },
-  // The stack is seven containers; a 2-core, 8 GB machine is enough.
+  // A 4-node kind cluster plus six containers outside it.
   "hostRequirements": {
     "cpus": 2,
     "memory": "8gb"
   },
-  "postStartCommand": "docker compose up -d --build --wait postgres nats provider api worker prometheus grafana",
+  "postCreateCommand": "go install sigs.k8s.io/kind@v0.33.0",
+  "postStartCommand": "scripts/k8s-up.sh",
   "forwardPorts": [3000, 8080, 8091, 9090],
   "portsAttributes": {
     "3000": {"label": "Grafana", "onAutoForward": "openBrowser"},
