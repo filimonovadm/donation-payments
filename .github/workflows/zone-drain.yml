@@ -8,7 +8,6 @@ on:
   push:
     branches: [main]
     paths:
-      - deploy/k8s/**
       - deploy/helm/**
       - deploy/kind/**
       - scripts/k8s-up.sh
