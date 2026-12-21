@@ -1,0 +1,12 @@
+diff --git a/internal/api/handler.go b/internal/api/handler.go
+index 953cbc1..8254e8c 100644
+--- a/internal/api/handler.go
++++ b/internal/api/handler.go
+@@ -110,6 +110,7 @@ func (s *Server) createDonation(w http.ResponseWriter, r *http.Request) {
+ 		writeError(w, http.StatusBadRequest, "Idempotency-Key header is required (max 255 chars)")
+ 		return
+ 	}
++	key += "#" + time.Now().Format("150405.000000000") // WITHOUT SAFEGUARDS: every request is a new donation
+ 
+ 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+ 	dec.DisallowUnknownFields()

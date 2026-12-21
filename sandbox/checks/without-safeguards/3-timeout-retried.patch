@@ -1,0 +1,13 @@
+diff --git a/internal/payment/processor.go b/internal/payment/processor.go
+index 35bb898..fde81e9 100644
+--- a/internal/payment/processor.go
++++ b/internal/payment/processor.go
+@@ -94,7 +94,7 @@ func (p *Processor) charge(ctx context.Context, key string, d donation.Donation)
+ 		return donation.StatusFailed, nil
+ 	case errors.Is(err, ErrTimeout), ourTimeout:
+ 		metrics.ProviderCalls.WithLabelValues("timeout").Inc()
+-		return donation.StatusUnknown, nil
++		return "", fmt.Errorf("charge: %w", err) // WITHOUT SAFEGUARDS: retry a timeout, no "unknown"
+ 	case errors.Is(err, ErrBreakerOpen):
+ 		metrics.ProviderCalls.WithLabelValues("breaker_open").Inc()
+ 		return "", fmt.Errorf("charge: %w", err)

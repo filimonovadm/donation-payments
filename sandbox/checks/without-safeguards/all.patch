@@ -1,0 +1,61 @@
+diff --git a/cmd/payment-worker/main.go b/cmd/payment-worker/main.go
+index 80355d5..ce3cbae 100644
+--- a/cmd/payment-worker/main.go
++++ b/cmd/payment-worker/main.go
+@@ -86,7 +86,8 @@ func run(log *slog.Logger) error {
+ 	recDone := make(chan struct{})
+ 	go func() {
+ 		defer close(recDone)
+-		runReconciler(ctx, log, rec, reconcileEvery)
++		_, _ = rec, reconcileEvery // WITHOUT SAFEGUARDS: no reconciliation
++		<-ctx.Done()
+ 	}()
+ 	// Runs before store.Close: the reconciler stops first.
+ 	defer func() { <-recDone }()
+diff --git a/internal/api/handler.go b/internal/api/handler.go
+index 953cbc1..c299904 100644
+--- a/internal/api/handler.go
++++ b/internal/api/handler.go
+@@ -110,6 +110,7 @@ func (s *Server) createDonation(w http.ResponseWriter, r *http.Request) {
+ 		writeError(w, http.StatusBadRequest, "Idempotency-Key header is required (max 255 chars)")
+ 		return
+ 	}
++	key += "#" + time.Now().Format("150405.000000000") // WITHOUT SAFEGUARDS: every request is a new donation
+ 
+ 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+ 	dec.DisallowUnknownFields()
+@@ -225,6 +226,10 @@ func (s *Server) providerWebhook(w http.ResponseWriter, r *http.Request) {
+ 		return
+ 	}
+ 
++	if status != "" { // WITHOUT SAFEGUARDS: webhooks settle nothing
++		w.WriteHeader(http.StatusOK)
++		return
++	}
+ 	ctx, cancel := s.dbContext(r)
+ 	defer cancel()
+ 	dup, changed, err := s.store.ApplyEvent(ctx, donation.ProviderEvent{
+diff --git a/internal/payment/processor.go b/internal/payment/processor.go
+index 35bb898..2d1d999 100644
+--- a/internal/payment/processor.go
++++ b/internal/payment/processor.go
+@@ -79,8 +79,8 @@ func (p *Processor) charge(ctx context.Context, key string, d donation.Donation)
+ 	callCtx, cancel := context.WithTimeout(ctx, p.ChargeTimeout)
+ 	defer cancel()
+ 	start := time.Now()
+-	err := p.Provider.Charge(callCtx, key, d)
+-	if !errors.Is(err, ErrBreakerOpen) { // not sent: no latency to measure
++	err := p.Provider.Charge(callCtx, key+"#"+time.Now().Format("150405.000000000"), d) // WITHOUT SAFEGUARDS: a new key per attempt
++	if !errors.Is(err, ErrBreakerOpen) {                                                // not sent: no latency to measure
+ 		metrics.ProviderDuration.Observe(time.Since(start).Seconds())
+ 	}
+ 
+@@ -94,7 +94,7 @@ func (p *Processor) charge(ctx context.Context, key string, d donation.Donation)
+ 		return donation.StatusFailed, nil
+ 	case errors.Is(err, ErrTimeout), ourTimeout:
+ 		metrics.ProviderCalls.WithLabelValues("timeout").Inc()
+-		return donation.StatusUnknown, nil
++		return "", fmt.Errorf("charge: %w", err) // WITHOUT SAFEGUARDS: retry a timeout, no "unknown"
+ 	case errors.Is(err, ErrBreakerOpen):
+ 		metrics.ProviderCalls.WithLabelValues("breaker_open").Inc()
+ 		return "", fmt.Errorf("charge: %w", err)
