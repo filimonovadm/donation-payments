@@ -35,13 +35,9 @@ func (p *Postgres) Ping(ctx context.Context) error { return p.pool.Ping(ctx) }
 
 const cols = `id, amount_minor, currency, campaign_id, status, created_at`
 
-// Create relies on the unique index on idempotency_key.
-// ON CONFLICT DO NOTHING: if a row with the key exists (or a concurrent request
-// is inserting it right now), the insert does nothing and returns no rows.
-// Then we read the existing row and compare the request hash.
-//
-// The donation and its outbox task are written in one transaction: both
-// or neither, so a donation is never left without its task.
+// Create inserts the donation and its outbox task in one transaction. With
+// ON CONFLICT on the unique key only one of concurrent requests inserts;
+// the others read that row.
 func (p *Postgres) Create(ctx context.Context, key, hash string, n Input) (Donation, bool, error) {
 	const insert = `
 INSERT INTO donations (idempotency_key, request_hash, amount_minor, currency, campaign_id)
@@ -54,14 +50,11 @@ RETURNING ` + cols
 	if err != nil {
 		return Donation{}, false, fmt.Errorf("begin: %w", err)
 	}
-	// Rollback after Commit is a no-op, so it is safe to always call it.
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(ctx) // no-op after Commit
 
 	d, err := scan(tx.QueryRow(ctx, insert, key, hash, n.AmountMinor, n.Currency, n.CampaignID))
 	if errors.Is(err, pgx.ErrNoRows) {
-		// The key is taken: nothing to write here. Close the transaction now
-		// so as not to hold two connections, and read the existing row.
-		tx.Rollback(ctx)
+		tx.Rollback(ctx) // free the connection before reading
 		existing, err := p.findByKey(ctx, key, hash)
 		return existing, false, err
 	}
@@ -77,8 +70,7 @@ RETURNING ` + cols
 	return d, true, nil
 }
 
-// findByKey returns the donation created earlier with this key. If that
-// request had another body, this is not a retry but another payment: ErrKeyReuse.
+// findByKey returns the earlier donation, or ErrKeyReuse if its body differed.
 func (p *Postgres) findByKey(ctx context.Context, key, hash string) (Donation, error) {
 	const sel = `SELECT ` + cols + `, request_hash FROM donations WHERE idempotency_key = $1`
 	var existingHash string
@@ -107,21 +99,16 @@ func (p *Postgres) Get(ctx context.Context, id string) (Donation, error) {
 	return d, nil
 }
 
-// scan reads the columns listed in cols. Columns selected after them
-// go into extra, in order.
-// allowedFrom lists, for each result status, the statuses a donation may
-// move from. succeeded and failed are final: nothing moves out of them.
+// allowedFrom: the statuses each result status may replace.
+// succeeded and failed are final.
 var allowedFrom = map[Status][]string{
 	StatusSucceeded: {string(StatusPending), string(StatusUnknown)},
 	StatusFailed:    {string(StatusPending), string(StatusUnknown)},
 	StatusUnknown:   {string(StatusPending)},
 }
 
-// SetStatus moves the donation to status to, if its current status allows
-// it, and reports whether it did. The check and the change are one UPDATE,
-// so when two writers race (the worker and a webhook), only one wins and
-// a final status is never overwritten. false is not an error: for example,
-// a task delivered again for a donation that already succeeded.
+// SetStatus reports whether it changed the status. Check and change are one
+// UPDATE, so of two racing writers only one wins.
 func (p *Postgres) SetStatus(ctx context.Context, id string, to Status) (bool, error) {
 	from, ok := allowedFrom[to]
 	if !ok {
@@ -135,6 +122,7 @@ func (p *Postgres) SetStatus(ctx context.Context, id string, to Status) (bool, e
 	return tag.RowsAffected() == 1, nil
 }
 
+// scan reads cols, then any extra columns in order.
 func scan(row pgx.Row, extra ...any) (Donation, error) {
 	var d Donation
 	var status string
@@ -144,24 +132,15 @@ func scan(row pgx.Row, extra ...any) (Donation, error) {
 	return d, err
 }
 
-// OutboxItem is one task waiting to be published to the queue.
 type OutboxItem struct {
 	ID             int64
 	DonationID     string
 	IdempotencyKey string
 }
 
-// PublishOutbox takes up to limit unpublished outbox rows, calls publish for
-// each one and marks it published. It returns how many rows were published.
-//
-// FOR UPDATE SKIP LOCKED: the rows stay locked until commit, and a second
-// relay (another API replica) skips them instead of waiting. So two replicas
-// do not publish the same row at the same time.
-//
-// If publish fails, we stop: rows marked so far are committed, the failed
-// row and the rest stay unpublished and are picked up on the next call.
-// If the process dies after publish but before commit, the row is published
-// again later; the queue drops the duplicate by idempotency key.
+// PublishOutbox publishes up to limit rows and marks them. SKIP LOCKED lets
+// other replicas skip rows taken here. On a publish error it stops and keeps
+// what is marked; a row published twice is dropped by the queue's dedup.
 func (p *Postgres) PublishOutbox(ctx context.Context, limit int, publish func(context.Context, OutboxItem) error) (int, error) {
 	const sel = `
 SELECT id, donation_id, idempotency_key FROM outbox
@@ -181,8 +160,6 @@ FOR UPDATE SKIP LOCKED`
 	if err != nil {
 		return 0, fmt.Errorf("select outbox: %w", err)
 	}
-	// CollectRows reads every row into OutboxItem (columns in field order)
-	// and closes rows, so the connection is free for the UPDATEs below.
 	items, err := pgx.CollectRows(rows, pgx.RowToStructByPos[OutboxItem])
 	if err != nil {
 		return 0, fmt.Errorf("read outbox: %w", err)
@@ -206,22 +183,15 @@ FOR UPDATE SKIP LOCKED`
 	return published, publishErr
 }
 
-// Stuck is a donation whose outcome the reconciler checks at the provider.
 type Stuck struct {
 	ID             string
 	IdempotencyKey string
 	Status         Status
 }
 
-// ListStuck returns up to limit donations, oldest first, that need a check
-// at the provider:
-//   - unknown for longer than unknownAfter. The grace period matters: a
-//     charge still in progress at the provider must not read as "none";
-//   - pending, with the task published longer than pendingAfter ago: its
-//     retries are over or the task was lost.
-//
-// A pending donation whose task still waits in the outbox (published_at is
-// NULL) is not stuck: the relay will send it.
+// ListStuck: unknown longer than unknownAfter (a charge may still be in
+// progress), and pending whose task was published longer than pendingAfter
+// ago. A task still in the outbox is not stuck.
 func (p *Postgres) ListStuck(ctx context.Context, unknownAfter, pendingAfter time.Duration, limit int) ([]Stuck, error) {
 	const sel = `
 SELECT d.id, d.idempotency_key, d.status
@@ -242,10 +212,8 @@ LIMIT $3`
 	return items, nil
 }
 
-// Requeue puts the donation's task back for the relay to publish again, if
-// it was published longer than after ago, and reports whether it did.
-// The age check is part of the UPDATE: two reconcilers cannot both requeue
-// it, and a task just requeued is not requeued again until it is old.
+// Requeue unpublishes a task older than after. The age check in the UPDATE
+// keeps two reconcilers from both requeueing it.
 func (p *Postgres) Requeue(ctx context.Context, donationID string, after time.Duration) (bool, error) {
 	const upd = `
 UPDATE outbox SET published_at = NULL
@@ -257,14 +225,8 @@ WHERE donation_id = $1 AND published_at < now() - make_interval(secs => $2)`
 	return tag.RowsAffected() == 1, nil
 }
 
-// ApplyEvent stores the event and applies its status in one transaction:
-// either both happen or neither, so an error is safe to answer with a 500
-// and let the provider send the event again.
-//
-// ON CONFLICT DO NOTHING on event_id makes a repeated event a no-op, even
-// when two copies arrive at once: the second INSERT waits for the first
-// transaction and then inserts nothing. The status change uses the same
-// rules as SetStatus, so a final status is never overwritten.
+// ApplyEvent stores the event and applies its status in one transaction, so
+// a 500 is safe to retry. A repeated event_id is a no-op.
 func (p *Postgres) ApplyEvent(ctx context.Context, ev ProviderEvent) (duplicate, changed bool, err error) {
 	from, ok := allowedFrom[ev.Status]
 	if !ok || ev.Status == StatusUnknown {
@@ -301,8 +263,7 @@ WHERE idempotency_key = $1 AND status = ANY($3)`
 	return false, moved.RowsAffected() == 1, nil
 }
 
-// OutboxBacklog counts tasks not yet published. The partial index on
-// unpublished rows keeps this cheap.
+// OutboxBacklog is cheap thanks to the partial index on unpublished rows.
 func (p *Postgres) OutboxBacklog(ctx context.Context) (int, error) {
 	var n int
 	if err := p.pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE published_at IS NULL`).Scan(&n); err != nil {

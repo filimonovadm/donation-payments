@@ -14,15 +14,12 @@ import (
 	"github.com/filimonovadm/donation-payments/internal/payment"
 )
 
-// Client implements payment.Provider.
 type Client struct {
 	baseURL string
 	http    *http.Client
 }
 
-// New returns a client for the provider at baseURL. It sets no timeout of
-// its own: the caller limits each call through ctx (payment.Processor's
-// ChargeTimeout), so there is one place that decides what "too slow" is.
+// New sets no timeout: the caller's ctx (ChargeTimeout) is the only one.
 func New(baseURL string) *Client {
 	return &Client{baseURL: baseURL, http: &http.Client{}}
 }
@@ -38,13 +35,7 @@ type chargeResponse struct {
 	Status string `json:"status"`
 }
 
-// Charge asks the provider to charge d under idempotencyKey.
-//
-//   - 200 succeeded: nil.
-//   - 200 declined: payment.ErrDeclined.
-//   - ctx ran out: the error wraps context.DeadlineExceeded; the request may
-//     have reached the provider, so the processor marks the donation unknown.
-//   - no connection, 5xx, anything else: a plain error, retried later.
+// Charge: nil, ErrDeclined, a wrapped DeadlineExceeded, or a plain error.
 func (c *Client) Charge(ctx context.Context, idempotencyKey string, d donation.Donation) error {
 	body, err := json.Marshal(chargeRequest{DonationID: d.ID, AmountMinor: d.AmountMinor, Currency: d.Currency})
 	if err != nil {
@@ -70,10 +61,7 @@ func (c *Client) Charge(ctx context.Context, idempotencyKey string, d donation.D
 	return decodeStatus(resp.Body)
 }
 
-// Lookup asks the provider what happened to the charge made under
-// idempotencyKey. It answers like Charge: nil for succeeded,
-// payment.ErrDeclined for declined, payment.ErrNoCharge if the provider
-// never charged this key, and any other error for a temporary failure.
+// Lookup: nil, ErrDeclined, ErrNoCharge only on 404, or a plain error.
 func (c *Client) Lookup(ctx context.Context, idempotencyKey string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/charges/"+url.PathEscape(idempotencyKey), nil)
 	if err != nil {
@@ -96,7 +84,6 @@ func (c *Client) Lookup(ctx context.Context, idempotencyKey string) error {
 	}
 }
 
-// decodeStatus turns a charge in the response body into nil or ErrDeclined.
 func decodeStatus(body io.Reader) error {
 	var cr chargeResponse
 	if err := json.NewDecoder(body).Decode(&cr); err != nil {

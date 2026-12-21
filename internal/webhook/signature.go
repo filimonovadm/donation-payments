@@ -1,9 +1,5 @@
-// Package webhook signs and verifies the provider's webhook requests.
-//
-// The header is "t=<unix seconds>,v1=<hex HMAC-SHA256>", where the HMAC is
-// over "<t>.<body>" with a secret shared by the provider and us. Signing
-// the time as well as the body lets the receiver refuse an old request
-// replayed by someone who captured it.
+// Package webhook: "t=<unix>,v1=<HMAC-SHA256 of "<t>.<body>">". The signed
+// time lets the receiver refuse a replayed request.
 package webhook
 
 import (
@@ -16,7 +12,6 @@ import (
 	"time"
 )
 
-// Header is the HTTP header that carries the signature.
 const Header = "Provider-Signature"
 
 var (
@@ -24,14 +19,11 @@ var (
 	ErrExpired      = errors.New("webhook signature outside the allowed time window")
 )
 
-// Sign returns the header value for body sent at t.
 func Sign(secret []byte, t time.Time, body []byte) string {
 	ts := strconv.FormatInt(t.Unix(), 10)
 	return "t=" + ts + ",v1=" + hex.EncodeToString(mac(secret, ts, body))
 }
 
-// Verify checks that header is a valid signature of body made with secret,
-// no more than tolerance away from now.
 func Verify(secret []byte, header string, body []byte, now time.Time, tolerance time.Duration) error {
 	if len(secret) == 0 {
 		return ErrBadSignature // an empty secret would let anyone sign
@@ -54,8 +46,7 @@ func Verify(secret []byte, header string, body []byte, now time.Time, tolerance 
 	if err != nil {
 		return ErrBadSignature
 	}
-	// hmac.Equal takes the same time whatever the bytes, so the answer
-	// time does not tell an attacker how much of a forged MAC was right.
+	// Constant time: no timing hints for a forger.
 	if !hmac.Equal(got, mac(secret, ts, body)) {
 		return ErrBadSignature
 	}

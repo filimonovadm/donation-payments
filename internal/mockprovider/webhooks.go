@@ -12,19 +12,16 @@ import (
 	"github.com/filimonovadm/donation-payments/internal/webhook"
 )
 
-// webhookAttempts is how many times one event is sent before giving up.
-// With the delay doubling from 500 ms, the last try is about 1 min later.
+// Doubling from 500 ms, the last try is about 1 min later.
 const webhookAttempts = 8
 
-// notify reports a new charge to WebhookURL in the background, like a real
-// provider: the client's answer does not wait for it, a failed delivery is
-// retried, and with WebhookDupRate the same event is sent twice.
+// notify sends the event in the background, with retries and duplicates.
 func (s *Server) notify(key string, c Charge) {
 	if s.cfg.WebhookURL == "" {
 		return
 	}
 	ev := webhook.Event{
-		// One event per charge, so every copy and retry has the same ID.
+		// Every copy and retry has the same ID.
 		ID:             "ev_" + strings.TrimPrefix(c.ID, "ch_"),
 		Type:           webhook.TypeChargeSucceeded,
 		IdempotencyKey: key,
@@ -47,7 +44,6 @@ func (s *Server) notify(key string, c Charge) {
 	}
 }
 
-// deliver sends one copy of an event until it gets a 2xx, or gives up.
 func (s *Server) deliver(eventID string, body []byte) {
 	log := s.log.With("event_id", eventID)
 	time.Sleep(s.cfg.WebhookDelay)
@@ -73,7 +69,7 @@ func (s *Server) postWebhook(body []byte) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	// Signed on every attempt, so a retry carries a fresh time.
+	// Signed per attempt: a retry carries a fresh time.
 	req.Header.Set(webhook.Header, webhook.Sign(s.cfg.WebhookSecret, time.Now(), body))
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

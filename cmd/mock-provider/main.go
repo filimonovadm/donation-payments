@@ -1,5 +1,4 @@
-// mock-provider runs the fake payment provider. Its faults are set with
-// MOCK_* environment variables, so a chaos run is a matter of config.
+// mock-provider runs the fake provider; faults come from MOCK_* variables.
 package main
 
 import (
@@ -36,7 +35,6 @@ func run(log *slog.Logger) error {
 	defer stop()
 
 	srv := mockprovider.New(cfg, log)
-	// MOCK_DATA_FILE keeps charges across restarts; empty means memory only.
 	if path := os.Getenv("MOCK_DATA_FILE"); path != "" {
 		if err := srv.UseFile(path); err != nil {
 			return fmt.Errorf("data file: %w", err)
@@ -52,7 +50,7 @@ func run(log *slog.Logger) error {
 	}
 	errCh := make(chan error, 1)
 	go func() {
-		// Without the secret: it must not end up in the logs.
+		// Keep the secret out of the logs.
 		shown := cfg
 		shown.WebhookSecret = nil
 		log.Info("listening", "addr", addr, "config", fmt.Sprintf("%+v", shown))
@@ -69,7 +67,6 @@ func run(log *slog.Logger) error {
 	}
 	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	// Requests held by the timeout fault do not finish in time; that is fine for a mock.
 	_ = hs.Shutdown(shutCtx)
 	return nil
 }
@@ -114,7 +111,6 @@ func duration(key, def string) (time.Duration, error) {
 	return d, nil
 }
 
-// rate reads a share between 0 and 1; empty means 0 (no faults).
 func rate(key string) (float64, error) {
 	v, err := strconv.ParseFloat(getenv(key, "0"), 64)
 	if err != nil {

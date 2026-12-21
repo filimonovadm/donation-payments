@@ -1,5 +1,4 @@
-// payment-worker reads donation tasks from JetStream, charges them through
-// the payment provider and stores the result status.
+// payment-worker charges queued donations and stores the result.
 package main
 
 import (
@@ -41,12 +40,10 @@ func run(log *slog.Logger) error {
 	if providerURL == "" {
 		return errors.New("PROVIDER_URL is required")
 	}
-	// Longer than this, and a charge is marked unknown.
 	chargeTimeout, err := duration("CHARGE_TIMEOUT", "10s")
 	if err != nil {
 		return err
 	}
-	// Reconciliation: how often, and when a donation counts as stuck.
 	metricsAddr := getenv("METRICS_ADDR", ":9100")
 	reconcileEvery, err := duration("RECONCILE_INTERVAL", "1m")
 	if err != nil {
@@ -56,7 +53,6 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	// Longer than all retries of a task (~40 min).
 	pendingAfter, err := duration("PENDING_AFTER", "1h")
 	if err != nil {
 		return err
@@ -92,11 +88,9 @@ func run(log *slog.Logger) error {
 		defer close(recDone)
 		runReconciler(ctx, log, rec, reconcileEvery)
 	}()
-	// Deferred after store.Close, so it runs before it: the database is
-	// closed only once the reconciler has stopped.
+	// Runs before store.Close: the reconciler stops first.
 	defer func() { <-recDone }()
 
-	// The worker has no API, so metrics get their own small HTTP server.
 	ms := &http.Server{Addr: metricsAddr, Handler: metrics.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := ms.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
@@ -106,13 +100,8 @@ func run(log *slog.Logger) error {
 	defer ms.Close()
 
 	log.Info("worker started", "metrics_addr", metricsAddr)
-	// Run returns after SIGTERM, once the current batch is done.
-	// Tasks it did not get to are handed back to JetStream.
-	// 5 failures in a row open the breaker for 30 s. While it is open the
-	// consumer takes no tasks, so they wait in the stream without spending
-	// retry attempts.
 	breaker := payment.NewBreaker(client, 5, 30*time.Second, log)
-	c.Paused = breaker.Open
+	c.Paused = breaker.Open // no tasks taken while the provider is down
 	p := &payment.Processor{
 		Store:         store,
 		Provider:      breaker,

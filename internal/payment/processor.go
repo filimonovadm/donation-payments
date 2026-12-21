@@ -15,25 +15,18 @@ import (
 )
 
 var (
-	// ErrDeclined: the provider refused the charge (card declined, fraud check).
 	ErrDeclined = errors.New("payment declined")
-	// ErrTimeout: the provider did not answer in time. The charge may have happened.
-	ErrTimeout = errors.New("provider timeout")
-	// ErrNoCharge: the provider has no charge under this key, so no money was taken.
+	// ErrTimeout: the charge may have happened.
+	ErrTimeout  = errors.New("provider timeout")
 	ErrNoCharge = errors.New("no such charge")
 )
 
-// Provider charges a donation. The idempotency key goes to the provider,
-// so asking again with the same key never charges twice.
-//
-// Charge returns nil on success, ErrDeclined or ErrTimeout for those
-// outcomes, and any other error for a temporary failure where the provider
-// did not charge (5xx, connection refused).
+// Provider.Charge: nil, ErrDeclined, ErrTimeout, or another error for a
+// failure where nothing was charged.
 type Provider interface {
 	Charge(ctx context.Context, idempotencyKey string, d donation.Donation) error
 }
 
-// Store is the part of the donation store the processor needs.
 type Store interface {
 	Get(ctx context.Context, id string) (donation.Donation, error)
 	SetStatus(ctx context.Context, id string, to donation.Status) (bool, error)
@@ -43,18 +36,16 @@ type Processor struct {
 	Store    Store
 	Provider Provider
 	Log      *slog.Logger
-	// ChargeTimeout limits one provider call. Running out of it means unknown.
+	// Running out of ChargeTimeout means unknown.
 	ChargeTimeout time.Duration
 }
 
-// Handle processes one task. A nil result means "done, ack the task";
-// an error means "try again later" and the consumer naks the task.
+// Handle: nil acks the task, an error retries it.
 func (p *Processor) Handle(ctx context.Context, t queue.Task) error {
 	log := p.Log.With("donation_id", t.DonationID, "idempotency_key", t.IdempotencyKey)
 
 	d, err := p.Store.Get(ctx, t.DonationID)
 	if errors.Is(err, donation.ErrNotFound) {
-		// Cannot happen while outbox rows reference donations; retrying will not help.
 		log.Error("task for a missing donation, dropping")
 		return nil
 	}
@@ -62,9 +53,7 @@ func (p *Processor) Handle(ctx context.Context, t queue.Task) error {
 		return fmt.Errorf("get donation: %w", err) // database down: retry later
 	}
 	if d.Status != donation.StatusPending {
-		// The task came again (lost ack, or a relay duplicate after the dedup
-		// window). succeeded/failed need nothing more; for unknown, charging
-		// again blindly is exactly what we must not do.
+		// A redelivered task; never charge an unknown donation blindly.
 		log.Info("already processed, skipping", "status", d.Status)
 		return nil
 	}
@@ -75,9 +64,7 @@ func (p *Processor) Handle(ctx context.Context, t queue.Task) error {
 	}
 	changed, err := p.Store.SetStatus(ctx, d.ID, to)
 	if err != nil {
-		// The provider has answered but the status is not saved. Retry: the
-		// donation is still pending, so the provider is asked again with the
-		// same key and returns the same result without charging twice.
+		// Retry: the same key gets the same answer without a second charge.
 		return fmt.Errorf("set status %s: %w", to, err)
 	}
 	if changed {
@@ -87,8 +74,7 @@ func (p *Processor) Handle(ctx context.Context, t queue.Task) error {
 	return nil
 }
 
-// charge calls the provider and maps its answer to a donation status.
-// An error means a temporary failure: nothing was charged, retry later.
+// charge maps the provider's answer to a status; an error means retry.
 func (p *Processor) charge(ctx context.Context, key string, d donation.Donation) (donation.Status, error) {
 	callCtx, cancel := context.WithTimeout(ctx, p.ChargeTimeout)
 	defer cancel()
@@ -98,7 +84,6 @@ func (p *Processor) charge(ctx context.Context, key string, d donation.Donation)
 		metrics.ProviderDuration.Observe(time.Since(start).Seconds())
 	}
 
-	// Our own timeout ran out, but the worker is not shutting down.
 	ourTimeout := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
 	switch {
 	case err == nil:

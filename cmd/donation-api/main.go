@@ -29,7 +29,6 @@ func run(log *slog.Logger) error {
 	if dsn == "" {
 		return errors.New("DATABASE_URL is required")
 	}
-	// Shared with the payment provider; it signs every webhook with it.
 	webhookSecret := os.Getenv("WEBHOOK_SECRET")
 	if webhookSecret == "" {
 		return errors.New("WEBHOOK_SECRET is required")
@@ -55,9 +54,7 @@ func run(log *slog.Logger) error {
 	}
 	defer pub.Close()
 
-	// The relay gets its own context: it stops on SIGTERM and also when run
-	// returns early. Defers run in reverse order, so the relay is stopped
-	// and waited for before the publisher and the database are closed.
+	// Defers run in reverse: the relay stops before NATS and the database close.
 	relayCtx, stopRelay := context.WithCancel(ctx)
 	relayDone := make(chan struct{})
 	go func() {
@@ -95,9 +92,7 @@ func run(log *slog.Logger) error {
 	}
 
 	log.Info("shutdown started")
-	// The pause for the Service to drop this pod is the preStop hook in
-	// the chart, before SIGTERM; here readiness goes red and the server
-	// finishes the requests it has.
+	// The chart's preStop hook gives the Service time to drop this pod.
 	srv.SetShuttingDown()
 
 	shutCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

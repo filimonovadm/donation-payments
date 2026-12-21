@@ -1,7 +1,5 @@
-// Package mockprovider is a fake payment provider for local runs and chaos
-// tests. Like a real one, it remembers idempotency keys: a repeated request
-// with the same key returns the same charge and never charges twice.
-// Its faults (latency, 5xx, declines, timeouts) are set in Config.
+// Package mockprovider is a fake payment provider that honours idempotency
+// keys, with faults set in Config.
 package mockprovider
 
 import (
@@ -20,37 +18,27 @@ import (
 )
 
 type Config struct {
-	// Latency is added to every charge request.
 	Latency time.Duration
-	// ErrorRate is the share of requests answered with 503 before anything
-	// is charged. Retrying them with the same key is safe.
-	ErrorRate float64
-	// DeclineRate is the share of new charges that are declined. Final.
+	// ErrorRate: 503 before charging.
+	ErrorRate   float64
 	DeclineRate float64
-	// TimeoutRate is the share of requests where the charge is made (or
-	// replayed) but the answer is held for HangFor. The client gives up
-	// first and does not know whether the money was taken.
+	// TimeoutRate: charge, then hold the answer for HangFor.
 	TimeoutRate float64
 	HangFor     time.Duration
 
-	// WebhookURL receives a signed event for every new charge; empty: none.
-	WebhookURL    string
-	WebhookSecret []byte
-	// WebhookDupRate is the share of events sent twice.
+	WebhookURL     string
+	WebhookSecret  []byte
 	WebhookDupRate float64
-	// WebhookDelay holds every event back before the first try, as real
-	// providers often do: the event then comes after our call timed out.
+	// WebhookDelay lets events arrive after our call timed out.
 	WebhookDelay time.Duration
 }
 
-// ChargeRequest is what the client sends to POST /charges.
 type ChargeRequest struct {
 	DonationID  string `json:"donation_id"`
 	AmountMinor int64  `json:"amount_minor"`
 	Currency    string `json:"currency"`
 }
 
-// Charge is the provider's record of one payment.
 type Charge struct {
 	ID          string `json:"id"`
 	Status      string `json:"status"` // "succeeded" or "declined"
@@ -65,16 +53,12 @@ const (
 )
 
 type Server struct {
-	cfg Config
-	log *slog.Logger
-	// chance returns true with probability p; tests replace it.
-	chance func(p float64) bool
-	// webhookRetry is the first pause before a webhook is sent again.
+	cfg          Config
+	log          *slog.Logger
+	chance       func(p float64) bool // tests replace it
 	webhookRetry time.Duration
 
-	mu sync.Mutex
-	// Charges by idempotency key. Without a journal file (see UseFile) they
-	// live only in memory and a restart forgets them.
+	mu      sync.Mutex
 	charges map[string]Charge
 	file    *os.File
 }
@@ -139,9 +123,7 @@ func (s *Server) createCharge(w http.ResponseWriter, r *http.Request) {
 		log.Info("replayed charge", "charge_id", c.ID, "status", c.Status)
 	} else {
 		log.Info("new charge", "charge_id", c.ID, "status", c.Status)
-		// Before the timeout fault: the webhook may arrive while the
-		// client still waits for (or has given up on) this answer.
-		s.notify(key, c)
+		s.notify(key, c) // before the timeout fault, like a real provider
 	}
 
 	if s.chance(s.cfg.TimeoutRate) {
@@ -156,9 +138,7 @@ func (s *Server) createCharge(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, c)
 }
 
-// getCharge answers "what happened to the charge with this key?":
-// 200 with the charge, or 404 if there is none (nothing was charged).
-// Latency and 503s apply here too, like on any real API call.
+// getCharge: 200 with the charge or 404; faults apply here too.
 func (s *Server) getCharge(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	if !wait(r.Context(), s.cfg.Latency) {
@@ -178,9 +158,7 @@ func (s *Server) getCharge(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, c)
 }
 
-// listCharges returns every charge with its idempotency key: the
-// provider's side of a full reconciliation (a "settlement report").
-// No faults here: it is a tool for checking, not a client call.
+// listCharges is the settlement report for checks; no faults.
 func (s *Server) listCharges(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	out := make([]record, 0, len(s.charges))
@@ -191,11 +169,8 @@ func (s *Server) listCharges(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// chargeOnce returns the charge for key, creating it on first use.
-// The check and the insert happen under one lock, so two concurrent
-// requests with the same key create one charge. A new charge is saved to
-// the journal before it is put in memory: if saving fails, the charge does
-// not exist and the client gets a 500.
+// chargeOnce checks and inserts under one lock. A new charge is journaled
+// before it goes to memory; if saving fails it does not exist.
 func (s *Server) chargeOnce(key string, req ChargeRequest) (c Charge, replayed bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -223,7 +198,6 @@ func (s *Server) chargeOnce(key string, req ChargeRequest) (c Charge, replayed b
 	return c, false, nil
 }
 
-// wait sleeps for d and reports false if the request was cancelled first.
 func wait(ctx context.Context, d time.Duration) bool {
 	if d <= 0 {
 		return true

@@ -37,9 +37,7 @@ func testTask(t *testing.T) Task {
 	}
 }
 
-// runUntil runs the consumer until handle has been called for our task
-// `calls` times (and fails if it is called more often), or fails after a
-// timeout. Tasks left by other tests are acked.
+// runUntil runs until handle saw our task `calls` times; other tasks are acked.
 func runUntil(t *testing.T, c *Consumer, task Task, calls int, handle func(attempt int) error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

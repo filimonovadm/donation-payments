@@ -20,10 +20,9 @@ import (
 )
 
 const (
-	maxBodyBytes   = 1 << 20
-	maxKeyLen      = 255
-	maxAmountMinor = 100_000_000
-	// A webhook signed longer ago than this is refused (replay protection).
+	maxBodyBytes     = 1 << 20
+	maxKeyLen        = 255
+	maxAmountMinor   = 100_000_000
 	webhookTolerance = 5 * time.Minute
 )
 
@@ -39,14 +38,12 @@ type Server struct {
 	shuttingDown  atomic.Bool
 }
 
-// New returns the API. webhookSecret is shared with the payment provider;
-// with an empty one every webhook is refused.
+// New: with an empty webhookSecret every webhook is refused.
 func New(store donation.Store, log *slog.Logger, webhookSecret []byte) *Server {
 	return &Server{store: store, log: log, webhookSecret: webhookSecret}
 }
 
-// SetShuttingDown turns /readyz to 503: the load balancer stops sending new
-// requests while the accepted ones finish.
+// SetShuttingDown turns /readyz to 503.
 func (s *Server) SetShuttingDown() { s.shuttingDown.Store(true) }
 
 func (s *Server) Routes() http.Handler {
@@ -155,12 +152,9 @@ func validate(r createRequest) string {
 	return ""
 }
 
-// requestHash fingerprints the request body: it tells an honest retry from
-// an attempt to use the same key for another payment.
+// requestHash tells a retry from another payment under the same key.
 func requestHash(n donation.Input) string {
-	// The error is ignored on purpose: a struct of ints and strings
-	// always marshals, json.Marshal fails only on channels, funcs and cycles.
-	b, _ := json.Marshal(n)
+	b, _ := json.Marshal(n) // cannot fail for ints and strings
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -175,19 +169,14 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
-// providerWebhook takes a charge result from the provider.
-//
-//   - bad or old signature: 401, nothing stored;
-//   - new event: stored and applied in one transaction, 200;
-//   - repeated event: 200, nothing changes;
-//   - storage error: 500, so the provider sends the event again.
+// providerWebhook: bad signature 401, new or repeated event 200,
+// storage error 500 so the provider retries.
 func (s *Server) providerWebhook(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "cannot read body")
 		return
 	}
-	// Check the signature before anything else reads the body.
 	if err := webhook.Verify(s.webhookSecret, r.Header.Get(webhook.Header), body, time.Now(), webhookTolerance); err != nil {
 		s.log.Warn("webhook rejected", "err", err)
 		metrics.WebhookEvents.WithLabelValues("rejected").Inc()
@@ -208,7 +197,6 @@ func (s *Server) providerWebhook(w http.ResponseWriter, r *http.Request) {
 	case webhook.TypeChargeDeclined:
 		status = donation.StatusFailed
 	default:
-		// Providers add event types over time; one we do not know is not an error.
 		log.Info("webhook ignored: unknown type")
 		metrics.WebhookEvents.WithLabelValues("ignored").Inc()
 		w.WriteHeader(http.StatusOK)

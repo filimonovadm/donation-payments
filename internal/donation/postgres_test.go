@@ -15,10 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// testDBName is the database the integration tests run in. It is created
-// from scratch on every run, so tests never touch the database of a running
-// stack (whose outbox relay would take rows from under them) and never see
-// rows left by earlier runs.
+// testDBName is recreated on every run, away from the running stack's relay.
 const testDBName = "donation_test"
 
 // testDSN points at testDBName; empty means integration tests are skipped.
@@ -202,9 +199,8 @@ func TestPostgres_ConcurrentSameKeyCreatesOneRow(t *testing.T) {
 	}
 }
 
-// If the outbox insert fails, the donation must not be stored either.
-// To break the outbox insert, the test adds a constraint that rejects
-// exactly this key for its duration.
+// A failed outbox insert must not leave a donation; a temporary constraint
+// breaks it.
 func TestPostgres_OutboxFailureRollsBackDonation(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()

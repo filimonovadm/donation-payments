@@ -20,9 +20,8 @@ func newTestServer(cfg Config) (*Server, *httptest.Server) {
 	return s, ts
 }
 
-// newFaultSwitchServer makes every fault with a non-zero rate happen while
-// the returned switch is on, and never while it is off. The switch is
-// atomic because the server reads it from its request goroutines.
+// newFaultSwitchServer: faults with a non-zero rate happen only while the
+// switch is on.
 func newFaultSwitchServer(cfg Config) (*Server, *httptest.Server, *atomic.Bool) {
 	on := &atomic.Bool{}
 	on.Store(true)

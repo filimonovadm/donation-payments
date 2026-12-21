@@ -9,6 +9,5 @@ CREATE TABLE donations (
     created_at      timestamptz NOT NULL DEFAULT now()
 );
 
--- The main guard against a double charge: two requests with one key
--- cannot both insert a row, even when they arrive at the same time.
+-- The main guard against a double charge.
 CREATE UNIQUE INDEX donations_idempotency_key_uidx ON donations (idempotency_key);

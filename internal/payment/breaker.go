@@ -11,8 +11,7 @@ import (
 	"github.com/filimonovadm/donation-payments/internal/metrics"
 )
 
-// ErrBreakerOpen: the call was not sent, because the provider has been
-// failing. Nothing was charged, so the task is safe to retry later.
+// ErrBreakerOpen: nothing was sent, so a retry is safe.
 var ErrBreakerOpen = errors.New("circuit breaker is open")
 
 type breakerState string
@@ -23,13 +22,9 @@ const (
 	stateHalfOpen breakerState = "half-open" // one trial call is allowed
 )
 
-// Breaker is a circuit breaker around a Provider. After Threshold failures
-// in a row it opens and refuses calls for OpenFor; then it lets one trial
-// call through. If the trial succeeds it closes, if not it opens again.
-//
-// Why: when the provider is down or hanging, every call only adds load to
-// it and, on a timeout, makes one more donation unknown. Refusing early
-// keeps donations pending until the provider is back.
+// Breaker opens after Threshold failures in a row, refuses calls for
+// OpenFor, then lets one trial call decide. It keeps donations pending
+// instead of unknown while the provider hangs.
 type Breaker struct {
 	next      Provider
 	threshold int
@@ -63,19 +58,15 @@ func (b *Breaker) Charge(ctx context.Context, key string, d donation.Donation) e
 	return err
 }
 
-// Open reports whether the breaker refuses calls right now. The worker
-// checks it to stop taking tasks while the provider is down, instead of
-// taking them and failing each one (which costs a retry attempt each).
-// Once the open time is over it reports false, so the next call can be
-// the half-open trial.
+// Open pauses the worker. It turns false when OpenFor is over, so the next
+// call can be the trial.
 func (b *Breaker) Open() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.state == stateOpen && b.now().Sub(b.openedAt) < b.openFor
 }
 
-// setState changes the state and shows it in the circuit_breaker_state
-// gauge (0 closed, 1 open, 2 half-open). Called with b.mu held.
+// setState is called with b.mu held.
 func (b *Breaker) setState(s breakerState) {
 	b.state = s
 	switch s {
@@ -112,14 +103,12 @@ func (b *Breaker) record(err error) {
 
 	switch {
 	case errors.Is(err, context.Canceled):
-		// Our own shutdown, says nothing about the provider. A cancelled
-		// trial call puts the breaker back to open, so the next call is a
-		// new trial.
+		// Our shutdown says nothing about the provider.
 		if b.state == stateHalfOpen {
 			b.setState(stateOpen)
 		}
 	case err == nil, errors.Is(err, ErrDeclined):
-		// A decline is a normal answer from a working provider.
+		// A decline means the provider works.
 		if b.state != stateClosed {
 			b.log.Info("circuit breaker closed")
 		}
