@@ -1,5 +1,5 @@
 # Local Kubernetes with three emulated availability zones.
-#   kind create cluster --config local/kind/cluster.yaml
+#   kind create cluster --config sandbox/cluster/kind.yaml (sandbox/cluster/up.sh)
 # Each worker node carries the standard zone label, so topology spread,
 # PDBs and "drain a zone" behave as they would across real zones.
 kind: Cluster

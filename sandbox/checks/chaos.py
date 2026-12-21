@@ -11,7 +11,7 @@ waits until every donation is settled and then checks that:
   - our statuses match the provider's records: a succeeded donation has a
     succeeded charge, a failed one has no succeeded charge.
 
-Run after scripts/k8s-up.sh:  python3 scripts/chaos.py
+Run after sandbox/up.sh:  python3 sandbox/checks/chaos.py
 The workers run in the kind cluster (kubectl), Postgres and the provider
 outside it (docker compose). Everything is put back into its normal
 settings at the end. Standard library only.
@@ -56,6 +56,7 @@ WORKERS = 4         # during the run
 NORMAL_WORKERS = 3  # the chart's default, put back at the end
 
 KUBECTL = ["kubectl", "--context", "kind-donations", "-n", "donations"]
+COMPOSE = ["docker", "compose", "-f", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "infra", "compose.yaml")]
 
 
 def stop_workers():
@@ -88,7 +89,7 @@ def log(msg):
 
 
 def compose(args, env=None):
-    subprocess.run(["docker", "compose", *args], check=True, env=env,
+    subprocess.run([*COMPOSE, *args], check=True, env=env,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -100,7 +101,7 @@ def kubectl(args):
 def sql(query):
     """Runs a query in the stack's database; returns rows as lists of strings."""
     out = subprocess.run(
-        ["docker", "compose", "exec", "-T", "postgres", "psql", "-U", "donation",
+        [*COMPOSE, "exec", "-T", "postgres", "psql", "-U", "donation",
          "-d", "donation", "-tA", "-F", "|", "-c", query],
         check=True, capture_output=True, text=True).stdout
     return [line.split("|") for line in out.splitlines() if line]
@@ -110,7 +111,7 @@ def log_summary(app, since):
     """Counts log messages since a time: what the run went through. For the
     app pods only the ones still running: stopped pods take their logs along."""
     if app == "provider":
-        cmd = ["docker", "compose", "logs", "--no-log-prefix", "--since", since, "provider"]
+        cmd = [*COMPOSE, "logs", "--no-log-prefix", "--since", since, "provider"]
     else:
         cmd = [*KUBECTL, "logs", "-l", f"app={app}", "--since-time", since,
                "--tail=-1", "--max-log-requests=10"]

@@ -1,6 +1,6 @@
 name: Chaos
 
-# Brings up the system (kind cluster + outside services) and runs scripts/chaos.py: 1,000 donations
+# Brings up the system (kind cluster + outside services) and runs sandbox/checks/chaos.py: 1,000 donations
 # with 50% provider timeouts, errors, declines, duplicate and late
 # webhooks, workers stopped and Postgres down mid-run. Passes only if no
 # donation is duplicated, lost or left open, and our statuses match the
@@ -20,11 +20,8 @@ on:
       - cmd/**
       - internal/**
       - migrations/**
-      - scripts/chaos.py
-      - docker-compose.yml
-      - deploy/helm/**
-      - local/**
-      - scripts/k8s-up.sh
+      - sandbox/**
+      - deploy/**
       - Dockerfile
       - .github/workflows/chaos.yml
 
@@ -50,12 +47,12 @@ jobs:
           sudo install kind /usr/local/bin/kind
 
       - name: Bring up the system
-        run: scripts/k8s-up.sh
+        run: sandbox/up.sh
 
       - name: Chaos run
         env:
           DONATIONS: ${{ inputs.donations || '1000' }}
-        run: python3 scripts/chaos.py -n "$DONATIONS"
+        run: python3 sandbox/checks/chaos.py -n "$DONATIONS"
 
       - name: Logs on failure
         if: failure()
@@ -63,4 +60,4 @@ jobs:
           kubectl --context kind-donations -n donations get pods -o wide
           kubectl --context kind-donations -n donations logs -l app=api --tail=40 --prefix
           kubectl --context kind-donations -n donations logs -l app=worker --tail=40 --prefix
-          docker compose logs --tail=40 provider postgres
+          docker compose -f sandbox/infra/compose.yaml logs --tail=40 provider postgres

@@ -1,6 +1,6 @@
 // Load test for POST /donations: a normal flow, then a peak 20 times higher.
 //
-//   docker compose --profile load run --rm k6
+//   docker compose -f sandbox/infra/compose.yaml --profile load run --rm k6
 //
 // The API only writes the donation and its outbox row, so it should take
 // the peak at a steady latency; the queue absorbs the rest and the workers

@@ -1,9 +1,7 @@
-# Infrastructure outside the cluster: what a company runs as managed or
-# shared services. The application (api, worker) runs in the kind cluster.
-#
-# scripts/k8s-up.sh starts all of it. It creates the cluster first (this
-# file joins the cluster's Docker network "kind", so pods reach these
-# containers by name) and the git-ignored .env with the passwords.
+# Services outside the cluster, standing in for a company's managed and
+# shared ones. sandbox/infra/up.sh starts them and writes the passwords to
+# the git-ignored sandbox/infra/.env. They join the kind cluster's Docker network,
+# so pods reach them by container name.
 name: donations
 
 networks:
@@ -17,12 +15,12 @@ services:
     container_name: donations-postgres
     environment:
       POSTGRES_USER: donation
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?run scripts/k8s-up.sh first, it creates .env}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?run sandbox/infra/up.sh}
       POSTGRES_DB: donation
     ports:
       - "5433:5432"
     volumes:
-      - ./migrations:/docker-entrypoint-initdb.d:ro
+      - ../../migrations:/docker-entrypoint-initdb.d:ro
       - pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U donation -d donation"]
@@ -48,13 +46,13 @@ services:
 
   # The payment provider: external to us, here a mock with faults on demand.
   provider:
-    image: donation-payments:dev   # the same image as the app, built by k8s-up.sh
-    build: .
+    image: donation-payments:dev   # the same image as the app
+    build: ../..
     container_name: donations-provider
     entrypoint: ["/mock-provider"]
     environment:
       # Faults: shares between 0 and 1. Override for a chaos run, e.g.
-      # MOCK_TIMEOUT_RATE=0.5 docker compose up -d provider
+      # MOCK_TIMEOUT_RATE=0.5 docker compose -f sandbox/infra/compose.yaml up -d provider
       MOCK_LATENCY: ${MOCK_LATENCY:-50ms}
       MOCK_ERROR_RATE: ${MOCK_ERROR_RATE:-0}
       MOCK_DECLINE_RATE: ${MOCK_DECLINE_RATE:-0}
@@ -65,20 +63,20 @@ services:
       MOCK_WEBHOOK_URL: http://donations-control-plane:30080/webhooks/provider
       MOCK_WEBHOOK_DUP_RATE: ${MOCK_WEBHOOK_DUP_RATE:-0}
       MOCK_WEBHOOK_DELAY: ${MOCK_WEBHOOK_DELAY:-0s}
-      WEBHOOK_SECRET: ${WEBHOOK_SECRET:?run scripts/k8s-up.sh first, it creates .env}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:?run sandbox/infra/up.sh}
     volumes:
       - providerdata:/data   # charges survive a restart, like at a real provider
     ports:
       - "8091:8090"   # host 8091: 8090 is often taken on dev machines
 
-  # The secret store. Dev mode: in memory and unsealed, so k8s-up.sh writes
-  # the secrets into it on every run. UI: http://localhost:8200 (token in .env).
+  # The secret store. Dev mode: in memory and unsealed, so infra-up.sh writes
+  # the secrets into it on every run. UI: http://localhost:8200 (token in sandbox/infra/.env).
   vault:
     image: hashicorp/vault:2.2.2
     container_name: donations-vault
     cap_add: [IPC_LOCK]
     environment:
-      VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_ROOT_TOKEN:?run scripts/k8s-up.sh first, it creates .env}
+      VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_ROOT_TOKEN:?run sandbox/infra/up.sh}
       VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
     ports:
       - "127.0.0.1:8200:8200"
@@ -98,8 +96,8 @@ services:
       - --storage.tsdb.retention.time=7d
       - --web.enable-remote-write-receiver
     volumes:
-      - ./local/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ./deploy/monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
       - promdata:/prometheus
     ports:
       - "9090:9090"
@@ -112,17 +110,18 @@ services:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/business.json
-      DB_PASSWORD: ${DB_PASSWORD:?run scripts/k8s-up.sh first, it creates .env}
+      DB_PASSWORD: ${DB_PASSWORD:?run sandbox/infra/up.sh}
     volumes:
-      - ./local/grafana/provisioning:/etc/grafana/provisioning:ro
-      - ./deploy/monitoring/dashboards:/var/lib/grafana/dashboards:ro
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafanadata:/var/lib/grafana
     ports:
       - "3000:3000"
     depends_on:
       - prometheus
 
-  # Load test, not started by "up": docker compose --profile load run --rm k6
+  # Load test, not started by "up":
+  #   docker compose -f sandbox/infra/compose.yaml --profile load run --rm k6
   k6:
     image: grafana/k6:1.2.3
     profiles: ["load"]
@@ -131,7 +130,7 @@ services:
       API_URL: http://donations-control-plane:30080
       BASE_RPS: ${BASE_RPS:-5}
     volumes:
-      - ./load:/load:ro
+      - ../checks/load:/load:ro
 
 volumes:
   pgdata:

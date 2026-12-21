@@ -1,7 +1,7 @@
 name: Zone drain
 
 # Brings the system up in kind across three zones and drains one at a
-# 20x load peak (scripts/zone-drain.sh). About 10 minutes, so it runs on
+# 20x load peak (sandbox/checks/zone-drain.sh). About 10 minutes, so it runs on
 # demand and when the Kubernetes setup changes, not on every push.
 on:
   workflow_dispatch:
@@ -9,10 +9,7 @@ on:
     branches: [main]
     paths:
       - deploy/helm/**
-      - local/**
-      - docker-compose.yml
-      - scripts/k8s-up.sh
-      - scripts/zone-drain.sh
+      - sandbox/**
       - .github/workflows/zone-drain.yml
 
 permissions:
@@ -39,12 +36,12 @@ jobs:
           kubectl version --client
 
       - name: Bring up the cluster
-        run: scripts/k8s-up.sh
+        run: sandbox/up.sh
 
       - name: Drain zone-a under load
         run: |
           docker pull -q grafana/k6:1.2.3
-          scripts/zone-drain.sh zone-a
+          sandbox/checks/zone-drain.sh zone-a
 
       - name: State on failure
         if: failure()

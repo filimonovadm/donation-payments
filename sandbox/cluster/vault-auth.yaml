@@ -1,6 +1,6 @@
 # What the cluster needs from its side to use a Vault that runs outside it,
 # as a company's Vault does (here the donations-vault container, which pods
-# reach by name). scripts/k8s-up.sh applies this file.
+# reach by name). sandbox/cluster/up.sh applies this file.
 apiVersion: v1
 kind: Namespace
 metadata:

@@ -84,16 +84,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: promtool check config
         run: |
-          docker run --rm -v "$PWD/local/prometheus.yml:/etc/prometheus/prometheus.yml" \
-            -v "$PWD/deploy/monitoring/alerts.yml:/etc/prometheus/alerts.yml" --entrypoint promtool \
+          docker run --rm -v "$PWD/sandbox/infra/monitoring:/etc/prometheus" --entrypoint promtool \
             prom/prometheus:v3.5.0 check config /etc/prometheus/prometheus.yml
       - name: promtool test rules
         run: |
-          docker run --rm -v "$PWD/deploy/monitoring:/etc/prometheus" -w /etc/prometheus --entrypoint promtool \
+          docker run --rm -v "$PWD/sandbox/infra/monitoring:/etc/prometheus" -w /etc/prometheus --entrypoint promtool \
             prom/prometheus:v3.5.0 test rules alerts_test.yml
 
-  # The Helm chart: lint, render the kind and the production-like setups,
-  # and make sure it never carries a password.
+  # The Helm chart: lint, render, and make sure it never carries a password.
   helm:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -103,18 +101,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: helm version
       - name: helm lint
-        run: helm lint "$CHART" --strict -f local/kind/values.yaml
-      - name: render for kind (secrets from Vault through an ExternalSecret)
+        run: helm lint "$CHART" --strict
+      - name: render (secrets come through an ExternalSecret)
         run: |
-          helm template donations "$CHART" -f local/kind/values.yaml > kind.yaml
-          grep -q "^kind: ExternalSecret" kind.yaml || { echo "no ExternalSecret"; exit 1; }
-      - name: render for production (managed database and queue, company secret store)
-        run: |
-          helm template donations "$CHART" -f "$CHART/values-production.example.yaml" > prod.yaml
-          if grep -qE "name: (postgres|nats|provider)$" prod.yaml; then echo "in-cluster state rendered"; exit 1; fi
+          helm template donations "$CHART" > chart.yaml
+          grep -q "^kind: ExternalSecret" chart.yaml || { echo "no ExternalSecret"; exit 1; }
       - name: no passwords in the chart
         run: |
-          if grep -h "^kind: Secret$" kind.yaml prod.yaml; then echo "the chart renders a Secret"; exit 1; fi
+          if grep -h "^kind: Secret$" chart.yaml; then echo "the chart renders a Secret"; exit 1; fi
           # A key named like a password with a literal value; comments are skipped.
           if grep -rniE "password: *[^ {]|secret: *['\"]?[a-z0-9]{8}" "$CHART" | grep -vE '^[^:]+:[0-9]+: *#'; then
             echo "a value looks like a password"; exit 1

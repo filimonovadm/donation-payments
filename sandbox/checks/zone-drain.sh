@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Drains one zone of the kind cluster under a 20x load peak and checks that
-# no request failed and no donation was lost. Run scripts/k8s-up.sh first.
+# no request failed and no donation was lost. Run sandbox/up.sh first.
 #
-#   scripts/zone-drain.sh [zone]      # default zone-a
+#   sandbox/checks/zone-drain.sh [zone]      # default zone-a
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 ZONE=${1:-zone-a}
 K="kubectl --context kind-donations"
@@ -12,7 +12,7 @@ NS="$K -n donations"
 DRAIN_AFTER=75   # seconds into the k6 run: on the way up to the peak
 
 node=$($K get nodes -l "topology.kubernetes.io/zone=$ZONE" -o jsonpath='{.items[0].metadata.name}')
-# The database is outside the cluster (docker-compose.yml): draining a zone cannot touch it.
+# The database is outside the cluster (sandbox/infra/compose.yaml): draining a zone cannot touch it.
 sql() { docker exec donations-postgres psql -U donation -d donation -tAc "$1"; }
 placement() { $NS get pods -l 'app in (api,worker)' --field-selector=status.phase=Running \
   -o custom-columns=APP:.metadata.labels.app,NODE:.spec.nodeName --no-headers | sort | uniq -c; }
@@ -35,10 +35,10 @@ for app in api worker; do
 done
 
 kind load docker-image grafana/k6:1.2.3 --name donations >/dev/null 2>&1 || true
-$NS create configmap k6-script --from-file=load/donations.js --dry-run=client -o yaml | $NS apply -f - >/dev/null
+$NS create configmap k6-script --from-file=sandbox/checks/load/donations.js --dry-run=client -o yaml | $NS apply -f - >/dev/null
 $NS delete job k6-load --ignore-not-found >/dev/null
 start=$(sql "SELECT now()")
-$K apply -f local/kind/k6-job.yaml >/dev/null
+$K apply -f sandbox/checks/k6-job.yaml >/dev/null
 echo "--- k6 started, draining $ZONE in ${DRAIN_AFTER}s"
 
 sleep "$DRAIN_AFTER"

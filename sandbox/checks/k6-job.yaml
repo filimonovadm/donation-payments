@@ -1,4 +1,4 @@
-# The k6 load test as a Job inside the cluster (used by scripts/zone-drain.sh).
+# The k6 load test as a Job inside the cluster (used by sandbox/checks/zone-drain.sh).
 # Pinned to zone-c: it plays the outside client and must not be drained.
 apiVersion: batch/v1
 kind: Job
