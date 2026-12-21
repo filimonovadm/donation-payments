@@ -26,10 +26,11 @@ I designed this system and built it end to end: API, data model, queueing, failu
 **[FAQ](docs/FAQ.md)**: can a donor be charged twice, what happens when the provider times out or the database goes down,
 how it survives a peak and a zone loss, and what adopting it with another provider or database takes.
 
-![A chaos run on the Grafana dashboard](docs/images/chaos.gif)
+![A chaos run on the business dashboard](docs/images/chaos.gif)
 
-*A chaos run, 400 donations, on the "Chaos run" dashboard. The provider loses half of its answers; workers stop; Postgres goes down
-and clients retry with the same key; the queue then drains to zero. All 7 checks pass: no double charge, nothing lost.*
+*1,000 donations while things break: the payment provider loses half of its answers, payment processing stops, the database
+goes down. The banner says what is broken at that moment; the counts come from the database. Payments in progress pile up
+and then return to zero: every donation ends paid or declined by the bank, none is lost or charged twice.*
 
 ## What can go wrong
 
