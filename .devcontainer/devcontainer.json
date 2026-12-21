@@ -1,0 +1,31 @@
+// GitHub Codespaces / Dev Containers: the whole system in the browser.
+// On start it builds and runs the compose stack; Grafana opens on its own.
+// Try:  python3 scripts/chaos.py -n 300      (about 5 minutes)
+{
+  "name": "donation-payments",
+  "image": "mcr.microsoft.com/devcontainers/go:2-1.27-bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {}
+  },
+  // The stack is seven containers; a 2-core, 8 GB machine is enough.
+  "hostRequirements": {
+    "cpus": 2,
+    "memory": "8gb"
+  },
+  "postStartCommand": "docker compose up -d --build --wait postgres nats provider api worker prometheus grafana",
+  "forwardPorts": [3000, 8080, 8091, 9090],
+  "portsAttributes": {
+    "3000": {"label": "Grafana", "onAutoForward": "openBrowser"},
+    "8080": {"label": "API"},
+    "8091": {"label": "Mock provider"},
+    "9090": {"label": "Prometheus", "onAutoForward": "silent"}
+  },
+  "customizations": {
+    "codespaces": {
+      "openFiles": ["README.md"]
+    },
+    "vscode": {
+      "extensions": ["golang.go"]
+    }
+  }
+}

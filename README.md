@@ -225,6 +225,16 @@ Prometheus scrapes the API and every worker replica; Grafana comes up with a pro
 
 ## Run
 
+**In the browser, nothing to install:**
+
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/filimonovadm/donation-payments)
+
+The codespace builds and starts the whole stack (about 3 minutes) and opens Grafana. Open the **Chaos run** dashboard, then in
+the terminal run `python3 scripts/chaos.py -n 300` and watch donations survive a lost provider, stopped workers and a database
+outage; the script ends with its 7 checks. A codespace uses the free monthly Codespaces quota of whoever opens it.
+
+**Locally:**
+
 ```bash
 docker compose up -d --build
 curl -i -X POST localhost:8080/donations \
