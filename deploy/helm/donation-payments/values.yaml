@@ -1,57 +1,46 @@
-# The chart installs donation-payments only (api, worker). Postgres, NATS,
-# the payment provider and the secret store are outside the cluster: their
-# addresses are required below. Local values for kind: local/kind/values.yaml.
-# Resource names are fixed (api, worker), so one release per namespace.
+# donation-payments only: api and worker. Postgres, NATS, the provider and
+# Vault are outside the cluster. Values below run the local kind cluster;
+# "company:" notes what a company install changes.
+# Resource names are fixed (api, worker): one release per namespace.
 
 image:
-  repository: donation-payments
-  tag: dev
+  repository: donation-payments   # company: <registry>/donation-payments
+  tag: dev                        # company: the git SHA pushed by CI
   pullPolicy: IfNotPresent
 
 # Spread api and worker one per zone. Nodes must carry this label.
 zoneLabel: topology.kubernetes.io/zone
 
-# The chart never holds passwords. Pods read them from this Secret (keys
-# db-password and webhook-secret). Either something else creates it, or
-# externalSecret.enabled=true and External Secrets Operator builds it from
-# a secret store (Vault, AWS Secrets Manager, Yandex Lockbox, ...).
-secretName: donation-secrets
-
-externalSecret:
-  enabled: false
-  # The store, set up by the platform team (local/kind/secret-store.yaml).
-  secretStoreRef:
-    kind: SecretStore          # or ClusterSecretStore, shared by namespaces
-    name: vault
-  # Where the two values live in the store (in Vault KV: secret/donations).
-  remotePath: donations
-  refreshInterval: 1m
-
-# Required: where the outside services are.
 database:
-  host: ""                # e.g. a managed database's endpoint
+  host: donations-postgres   # company: the managed Postgres endpoint
   name: donation
   user: donation
-  sslmode: require        # disable only for a local database without TLS
+  sslmode: disable           # company: require
 
-natsUrl: ""               # e.g. nats://<jetstream-cluster>:4222
-providerUrl: ""           # the payment provider's API
+natsUrl: nats://donations-nats:4222          # company: the JetStream cluster (3 nodes, R3)
+providerUrl: http://donations-provider:8090  # company: the provider's API
+
+# Passwords never live in the chart. External Secrets Operator builds this
+# Secret (keys db-password, webhook-secret) from the secret store.
+secretName: donation-secrets
+externalSecret:
+  secretStoreRef:
+    kind: SecretStore   # company: ClusterSecretStore from the platform team
+    name: vault
+  remotePath: donations # company: the team's path in the store
+  refreshInterval: 1m
 
 api:
-  replicas: 3
-  # ClusterIP behind the company's ingress; NodePort in kind, so the mock
-  # provider's webhooks and the host reach it.
   service:
-    type: ClusterIP
-    nodePort: null
+    type: NodePort   # company: ClusterIP behind an Ingress
+    nodePort: 30080  # kind maps it to localhost:8080
   # Pods leave the Service endpoints during this pause, before SIGTERM.
   preStopSeconds: 5
   pdb:
     minAvailable: 2
   autoscaling:
-    enabled: true
     minReplicas: 3
-    maxReplicas: 6
+    maxReplicas: 6   # company: sized for campaign peaks
     cpuUtilization: 70
   resources:
     requests: {cpu: 100m, memory: 64Mi}

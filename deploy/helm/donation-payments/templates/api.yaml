@@ -21,9 +21,7 @@ metadata:
   labels:
     {{- include "dp.labels" . | nindent 4 }}
 spec:
-  {{- if not .Values.api.autoscaling.enabled }}
-  replicas: {{ .Values.api.replicas }}
-  {{- end }}
+  # No replicas: the HPA owns the count; a value here would reset it on every upgrade.
   strategy:
     rollingUpdate: {maxUnavailable: 0, maxSurge: 1}   # never fewer ready pods during a deploy
   selector:
@@ -48,7 +46,7 @@ spec:
               valueFrom: {secretKeyRef: {name: {{ include "dp.secretName" . }}, key: db-password}}
             - name: DATABASE_URL
               value: {{ include "dp.databaseUrl" . | quote }}
-            - {name: NATS_URL, value: {{ required "natsUrl is required" .Values.natsUrl | quote }}}
+            - {name: NATS_URL, value: {{ .Values.natsUrl | quote }}}
             - name: WEBHOOK_SECRET
               valueFrom: {secretKeyRef: {name: {{ include "dp.secretName" . }}, key: webhook-secret}}
             - {name: ADDR, value: ":8080"}
@@ -83,7 +81,6 @@ spec:
   minAvailable: {{ .Values.api.pdb.minAvailable }}
   selector:
     matchLabels: {app: api}
-{{- if .Values.api.autoscaling.enabled }}
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
@@ -100,4 +97,3 @@ spec:
       resource:
         name: cpu
         target: {type: Utilization, averageUtilization: {{ .Values.api.autoscaling.cpuUtilization }}}
-{{- end }}

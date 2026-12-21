@@ -39,12 +39,6 @@ func run(log *slog.Logger) error {
 		return errors.New("NATS_URL is required")
 	}
 	addr := getenv("ADDR", ":8080")
-	// Pause between "not ready" and server shutdown: in Kubernetes the
-	// Service needs time to drop the pod from its endpoints.
-	shutdownDelay, err := time.ParseDuration(getenv("SHUTDOWN_DELAY", "0s"))
-	if err != nil {
-		return fmt.Errorf("SHUTDOWN_DELAY: %w", err)
-	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -101,8 +95,10 @@ func run(log *slog.Logger) error {
 	}
 
 	log.Info("shutdown started")
+	// The pause for the Service to drop this pod is the preStop hook in
+	// the chart, before SIGTERM; here readiness goes red and the server
+	// finishes the requests it has.
 	srv.SetShuttingDown()
-	time.Sleep(shutdownDelay)
 
 	shutCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

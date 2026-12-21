@@ -29,8 +29,8 @@ spec:
               valueFrom: {secretKeyRef: {name: {{ include "dp.secretName" . }}, key: db-password}}
             - name: DATABASE_URL
               value: {{ include "dp.databaseUrl" . | quote }}
-            - {name: NATS_URL, value: {{ required "natsUrl is required" .Values.natsUrl | quote }}}
-            - {name: PROVIDER_URL, value: {{ required "providerUrl is required" .Values.providerUrl | quote }}}
+            - {name: NATS_URL, value: {{ .Values.natsUrl | quote }}}
+            - {name: PROVIDER_URL, value: {{ .Values.providerUrl | quote }}}
             - {name: METRICS_ADDR, value: ":9100"}
           ports: [{name: metrics, containerPort: 9100}]
           livenessProbe:
