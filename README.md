@@ -21,6 +21,9 @@ I designed this system and built it end to end: API, data model, queueing, failu
 - **A whole availability zone drained at the peak** in Kubernetes: 0 failed requests out of ~10,400. Runs in CI on every change to the cluster setup.
 - **Every safeguard is tested by breaking it**: remove the unique index, the PDB or the signature check, and a test or a check goes red.
 
+**[FAQ](docs/FAQ.md)**: can a donor be charged twice, what happens when the provider times out or the database goes down,
+how it survives a peak and a zone loss, and what adopting it with another provider or database takes.
+
 ![A chaos run on the Grafana dashboard](docs/images/chaos.gif)
 
 *Five minutes of a chaos run (400 donations, half the provider answers lost). Clients send a burst; workers stop; Postgres goes
