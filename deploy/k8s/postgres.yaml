@@ -1,0 +1,53 @@
+# One Postgres on one volume, pinned to zone-c. State is not replicated
+# across zones here: in production this is a managed database or a
+# cluster with replicas in every zone. The zone drain demo drains zone-a.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  selector: {app: postgres}
+  ports: [{port: 5432}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels: {app: postgres}
+  template:
+    metadata:
+      labels: {app: postgres}
+    spec:
+      nodeSelector:
+        topology.kubernetes.io/zone: zone-c
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - {name: POSTGRES_USER, value: donation}
+            - {name: POSTGRES_DB, value: donation}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: donation-secrets, key: db-password}}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+          ports: [{containerPort: 5432}]
+          readinessProbe:
+            exec: {command: ["pg_isready", "-U", "donation", "-d", "donation"]}
+            periodSeconds: 2
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: migrations, mountPath: /docker-entrypoint-initdb.d, readOnly: true}
+      volumes:
+        - name: migrations
+          configMap: {name: migrations}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 1Gi}}

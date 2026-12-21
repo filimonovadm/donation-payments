@@ -1,0 +1,18 @@
+# Local Kubernetes with three emulated availability zones.
+#   kind create cluster --config deploy/kind/cluster.yaml
+# Each worker node carries the standard zone label, so topology spread,
+# PDBs and "drain a zone" behave as they would across real zones.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: donations
+nodes:
+  - role: control-plane
+  - role: worker
+    labels:
+      topology.kubernetes.io/zone: zone-a
+  - role: worker
+    labels:
+      topology.kubernetes.io/zone: zone-b
+  - role: worker
+    labels:
+      topology.kubernetes.io/zone: zone-c

@@ -1,0 +1,27 @@
+# kubectl apply -k deploy/k8s
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: donations
+
+resources:
+  - namespace.yaml
+  - postgres.yaml
+  - nats.yaml
+  - provider.yaml
+  - api.yaml
+  - worker.yaml
+
+# The "migrations" ConfigMap is made from ../../migrations by
+# scripts/k8s-up.sh: kustomize does not read files outside this folder.
+
+secretGenerator:
+  # Local defaults, the same as in docker-compose.yml. A real cluster takes
+  # these from a secret store (External Secrets, Vault), never from git.
+  - name: donation-secrets
+    literals:
+      - db-password=donation-dev
+      - webhook-secret=dev-webhook-secret
+
+images:
+  - name: donation-payments
+    newTag: dev

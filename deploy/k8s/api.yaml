@@ -1,0 +1,94 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+spec:
+  selector: {app: api}
+  ports: [{name: http, port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  replicas: 3
+  strategy:
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}   # never fewer ready pods during a deploy
+  selector:
+    matchLabels: {app: api}
+  template:
+    metadata:
+      labels: {app: api}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+    spec:
+      # One replica per zone: losing a zone loses a third of the API, not all of it.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels: {app: api}
+          # Count only pods of the same revision. Without it, a rolling update
+          # places new pods around old ones that are about to go, and the
+          # spread is lost once they are gone.
+          matchLabelKeys: [pod-template-hash]
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: api
+          image: donation-payments
+          command: ["/donation-api"]
+          env:
+            - name: DB_PASSWORD
+              valueFrom: {secretKeyRef: {name: donation-secrets, key: db-password}}
+            - name: DATABASE_URL
+              value: postgres://donation:$(DB_PASSWORD)@postgres:5432/donation?sslmode=disable
+            - {name: NATS_URL, value: "nats://nats:4222"}
+            - name: WEBHOOK_SECRET
+              valueFrom: {secretKeyRef: {name: donation-secrets, key: webhook-secret}}
+            - {name: ADDR, value: ":8080"}
+          ports: [{containerPort: 8080}]
+          # Ready = may get traffic: the database answers and we are not shutting down.
+          readinessProbe:
+            httpGet: {path: /readyz, port: 8080}
+            periodSeconds: 2
+            failureThreshold: 2
+          # Alive = the process works; does not depend on the database, or a
+          # database outage would restart every pod.
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 10
+          lifecycle:
+            # The pod leaves the Service endpoints while it sleeps; only then
+            # does SIGTERM start the graceful shutdown. The image has no shell,
+            # hence the built-in sleep action.
+            preStop:
+              sleep: {seconds: 5}
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {memory: 256Mi}
+---
+# A drain or an upgrade may not take the API below two ready pods.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels: {app: api}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: api}
+  minReplicas: 3
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 70}
