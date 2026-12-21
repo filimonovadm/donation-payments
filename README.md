@@ -19,7 +19,7 @@ I designed this system and built it end to end: API, data model, queueing, failu
   workers stopped and Postgres down mid-run. Checked against the provider's own records.
 - **20× traffic peak** (5 → 100 requests/s): p95 under 4 ms, 0 errors. The peak becomes a queue, not an outage.
 - **A whole availability zone drained at the peak** in Kubernetes: 0 failed requests out of ~10,400. Runs in CI on every change to the cluster setup.
-- **8 alerts on donations and payments, each unit-tested**: a queue outage paged the on-call in 2 minutes while donors noticed nothing.
+- **8 alerts on donations and payments, each unit-tested**: a queue outage fired an alert in 2 minutes while donors noticed nothing.
 - **Every safeguard is tested by breaking it**: remove the unique index, the PDB or the signature check, and a test or a check goes red.
 
 **[FAQ](docs/FAQ.md)**: can a donor be charged twice, what happens when the provider times out or the database goes down,
@@ -59,7 +59,9 @@ three nodes are labelled as zones), so the whole system, including failure injec
 runs in Kubernetes; Postgres, NATS, the provider, Vault, Prometheus and Grafana run outside the cluster as single containers,
 standing in for a company's managed services (a multi-zone database, a 3-node JetStream cluster). No real payments or card data are processed.
 The mock provider behaves like a real one where it matters: it honours idempotency keys, keeps its charges across restarts,
-charges and then loses the answer, and sends signed webhooks late and twice.
+charges and then loses the answer, and sends signed webhooks late and twice. The charge is made server-side, as for a recurring
+donation on a saved card; a first card payment would also need the donor to confirm it with the bank (3-D Secure) on the
+provider's page, after which the same asynchronous path applies.
 
 **[Deploying it](docs/deployment.md)**: what runs where, the Helm chart, secrets from Vault, metrics, and what changes in a company.
 
@@ -117,8 +119,9 @@ sequenceDiagram
 
     D->>A: POST /donations + Idempotency-Key
     A->>DB: one transaction: donation (pending) + outbox row
-    A-->>D: 201 Created (a repeat gets 200 and the same donation)
+    A-->>D: 201, status pending (a repeat gets 200 and the same donation)
     A->>Q: relay publishes the task, message ID = key
+    Note over Q,W: breaker open: no tasks taken, they wait here
     Q->>W: deliver (at-least-once)
     W->>P: charge with the same idempotency key
     alt answer in time
@@ -131,8 +134,16 @@ sequenceDiagram
     end
     P-)A: signed webhook, event_id (may come late or twice)
     A->>DB: one transaction: store event + set status
-    Note over W,P: every minute: reconciliation asks the provider about<br/>unknown and stuck pending donations
+    Note over W,P: every minute: reconciliation asks the provider about unknown and<br/>stuck pending donations, then settles them or sends the task again
+    loop until the status is final
+        D->>A: GET /donations/{id}
+        A-->>D: pending or unknown: wait · succeeded: thank you · failed: declined by the bank
+    end
 ```
+
+`201` means the donation is accepted and stored, not paid: the answer carries `status: pending`, and the widget asks for the
+status until it is `succeeded` or `failed`. A bank decline is final and shown to the donor; nothing is retried. Accepting is
+fast (milliseconds); the result takes as long as the provider and the queue in front of it.
 
 Status changes follow fixed rules (`pending → succeeded | failed | unknown`, `unknown → succeeded | failed`) and are checked
 inside the `UPDATE` itself, so the worker, a webhook and reconciliation can race without overwriting a final status.
@@ -173,8 +184,9 @@ Pausing the consumer while the breaker is open cut retries from 8,086 to 361 in 
 ![Business view of a chaos run](docs/images/grafana-chaos.png)
 
 *The business dashboard after a shorter run (400 donations, same faults). The counts at the top come straight from the database:
-every donation ended succeeded or declined, none is still in progress. The orange spike is the 10 seconds Postgres was down:
-the widget retried with the same key, so no donor was charged twice.*
+every donation ended succeeded or declined, none is still in progress. While Postgres was down, requests waited up to 10 seconds
+before failing (bottom panel), and the widget retried with the same key, so no donor was charged twice. Lost provider answers
+show in the payment result time: those donations waited for a late webhook or reconciliation.*
 
 ### Load: a 20× peak
 
@@ -187,16 +199,19 @@ the widget retried with the same key, so no donor was charged twice.*
 | Failed requests / replay mismatches | 0 / 0 | 0 / 0 |
 | Tasks waiting at the top of the peak | ~7,000 | ~3,100 |
 | Time to drain the queue after the peak | ~6.5 min | ~1 min |
+| Time to the payment result, p95: at the base rate / over the whole run | 0.5 s / 6 min | 0.5 s / 58 s |
 
 The API takes the peak at a steady few milliseconds because it only writes the donation and its outbox row;
-the peak turns into a queue, not into errors. The worker is the bottleneck (about 18 donations/s per replica with a 50 ms provider)
+the peak turns into a queue, not into errors. Donors pay for it in waiting: at the base rate the result comes in half a second,
+while during the peak a donation waits for the payments queued ahead of it, up to a minute with three workers. The worker is the bottleneck (about 18 donations/s per replica with a 50 ms provider)
 and scales out with no code change. It should scale on queue lag, not CPU: it spends its time waiting for the provider.
 All numbers come from one laptop and a mock provider: they show where the limits are and how the system scales, not production capacity.
 
 ![Business view of the 20x peak](docs/images/grafana-load.png)
 
-*The 20× peak with one worker. Donors see no difference: confirmation in about 5 ms throughout. Payments pile up while the
-peak lasts (~7,000 in progress) and one worker clears them at a steady ~18 per second; every one of the 9,449 succeeded.*
+*The 20× peak with one worker. Every donation is accepted in about 5 ms throughout. Payments pile up while the
+peak lasts (~7,000 in progress) and one worker clears them at a steady ~18 per second, so the last donors wait about
+6 minutes for the result; every one of the 9,449 succeeded.*
 
 ### Zone loss: drain a zone at the peak
 
@@ -227,7 +242,7 @@ each one: the worker, a webhook or reconciliation. Grafana comes up with three d
 
 | Dashboard | For | Shows |
 |---|---|---|
-| **Donations: business view** (home) | a fundraising or product team | donations received, succeeded, declined, still in progress (exact counts from the database), donor wait time |
+| **Donations: business view** (home) | a fundraising or product team | donations received, succeeded, declined, still in progress (exact counts from the database); time to accept and time to the payment result |
 | **Chaos run** | anyone watching a failure | are donations accepted, how much work waits, who settles donations, what the provider did |
 | **Donations** | engineers on call | queue lag, outbox, provider calls and latency, circuit breakers, API errors and p95 by route, retries, webhooks |
 
@@ -235,7 +250,8 @@ each one: the worker, a webhook or reconciliation. Grafana comes up with three d
 
 | Promise to donors and the NPO | Target | How it is measured |
 |---|---|---|
-| A donation is confirmed quickly | 95% of requests under 300 ms | `http_request_duration_seconds`; k6 fails the run above it |
+| A donation is accepted quickly | 95% of requests under 300 ms | `http_request_duration_seconds`; k6 fails the run above it |
+| The donor learns the result soon | 95% within seconds at normal traffic; during a 20× peak, as long as the queue takes to drain (~1 min with 3 workers) | time from acceptance to `succeeded`/`failed` in the database (business dashboard) |
 | A donation is accepted | under 1% of requests fail | `http_requests_total` by code; k6 threshold |
 | A charged donation is never lost or charged twice | 0, always | chaos check against the provider's records, in CI weekly |
 | Every donation gets a final answer | nothing in progress for long | `queue_pending_tasks`, `outbox_backlog`, reconciliation |

@@ -56,6 +56,18 @@ The answer then comes from the provider, which is the source of truth:
 Only an explicit "no such charge" turns `unknown` into `failed`; a `503` from the provider is never read as "not charged".
 → [`Processor`](../internal/payment/processor.go), [`Reconciler`](../internal/payment/reconciler.go)
 
+### The API answered 201. Is the donation paid? What if the bank declines it?
+
+Not yet. `201` means the donation is accepted and stored with `status: pending`; the payment happens behind the queue. The widget
+asks `GET /donations/{id}` until the status is final: `succeeded` (thank the donor) or `failed` (declined by the bank, final, nothing
+is retried; the donor can try another card). An `unknown` outcome looks like `pending` to the widget until a webhook or
+reconciliation settles it. Accepting takes milliseconds; the result usually comes within seconds and, during a peak, after the
+payments queued ahead of it (the business dashboard shows both times).
+
+Here the charge is made server-side, as for a recurring donation on a saved card. A first card payment also needs the donor to
+confirm it with their bank (3-D Secure) on the provider's page; after that, the provider's result reaches us the same way.
+→ [`handler.go`](../internal/api/handler.go), [`processor.go`](../internal/payment/processor.go)
+
 ### Can two components overwrite each other's result, e.g. the webhook and the worker?
 
 No. Every status change is a single `UPDATE … WHERE status = ANY(allowed)`: there is no read-check-write gap.
@@ -106,13 +118,15 @@ the waiting donations were paid within seconds of its return. The NATS client re
 The API only writes the donation and its task to Postgres; calling the provider happens in workers behind a queue.
 A peak becomes a longer queue, not errors. Load test, 5 → 100 requests/s with 10% repeated requests:
 
-| | 1 worker | 4 workers |
+| | 1 worker | 3 workers |
 |---|---|---|
-| p95 latency of `POST /donations` | 3.8 ms | 3.2 ms |
+| p95 of `POST /donations` (accepted) | 3.8 ms | 2.7 ms |
 | Failed requests | 0 | 0 |
-| Queue drained after the peak | ~6.5 min | ~20 s |
+| Queue drained after the peak | ~6.5 min | ~1 min |
+| p95 time to the payment result, at the base rate / over the whole run | 0.5 s / 6 min | 0.5 s / 58 s |
 
-Workers scale horizontally with no code change. → [`load/donations.js`](../sandbox/checks/load/donations.js)
+The peak costs donors waiting time, not errors: the last donations of the peak get their result once the payments queued
+ahead of them are done. Workers scale horizontally with no code change. → [`load/donations.js`](../sandbox/checks/load/donations.js)
 
 ### What happens if a whole availability zone goes down?
 
@@ -221,5 +235,7 @@ Stated plainly, so nothing here surprises you later:
   availability (replicas across zones) is what those services provide and is not tested here.
 - **Performance numbers come from a laptop and a CI runner.** They show where the limits are and how the system scales,
   not production capacity.
+- **No donor-facing pieces:** no payment page or 3-D Secure flow, no push of the result to the widget (it polls), no receipt
+  e-mail or notification to the NPO.
 - **Multi-region failover is not built.** The design for it: asynchronous replication plus reconciliation against the provider
   to close the replication gap.
