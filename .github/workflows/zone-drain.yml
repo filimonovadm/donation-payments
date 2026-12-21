@@ -1,0 +1,54 @@
+name: Zone drain
+
+# Brings the system up in kind across three zones and drains one at a
+# 20x load peak (scripts/zone-drain.sh). About 10 minutes, so it runs on
+# demand and when the Kubernetes setup changes, not on every push.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - deploy/k8s/**
+      - deploy/kind/**
+      - scripts/k8s-up.sh
+      - scripts/zone-drain.sh
+      - .github/workflows/zone-drain.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zone-drain
+  cancel-in-progress: true
+
+jobs:
+  drain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      KIND_VERSION: v0.33.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install kind
+        run: |
+          curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          sudo install kind /usr/local/bin/kind
+          kind version
+          kubectl version --client
+
+      - name: Bring up the cluster
+        run: scripts/k8s-up.sh
+
+      - name: Drain zone-a under load
+        run: |
+          docker pull -q grafana/k6:1.2.3
+          scripts/zone-drain.sh zone-a
+
+      - name: State on failure
+        if: failure()
+        run: |
+          kubectl --context kind-donations get nodes -L topology.kubernetes.io/zone
+          kubectl --context kind-donations -n donations get pods -o wide
+          kubectl --context kind-donations -n donations get events --sort-by=.lastTimestamp | tail -40
+          kubectl --context kind-donations -n donations logs job/k6-load --tail=60 || true

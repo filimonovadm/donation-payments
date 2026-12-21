@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch cancels the run that is still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: donation
+          POSTGRES_PASSWORD: donation-dev   # throwaway CI database
+          POSTGRES_DB: donation
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U donation -d donation"
+          --health-interval 2s --health-timeout 2s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgres://donation:donation-dev@localhost:5432/donation?sslmode=disable
+      TEST_NATS_URL: nats://localhost:4222
+    steps:
+      # Actions are pinned to a commit: a tag can be moved to other code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      # Service containers cannot be given arguments, and NATS needs -js.
+      - name: Start NATS with JetStream
+        run: |
+          docker run -d --name nats -p 4222:4222 -p 8222:8222 nats:2.11-alpine -js -m 8222
+          for _ in $(seq 1 30); do
+            curl -fs 'http://localhost:8222/healthz?js-enabled-only=true' && exit 0
+            sleep 1
+          done
+          docker logs nats
+          exit 1
+
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "not gofmt-ed:"; echo "$unformatted"; exit 1; fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: |
+          set -o pipefail
+          go test ./... -race -count=1 -v 2>&1 | tee test.log | grep -E '^(ok|FAIL|---)' | grep -v -- '--- PASS'
+
+      # Integration tests skip themselves when the database or NATS is not
+      # configured. Here that would be a green run that tested nothing.
+      - name: No skipped tests
+        run: |
+          if grep -E -- '--- SKIP' test.log; then echo "tests were skipped"; exit 1; fi
+          echo "$(grep -c -- '--- PASS' test.log) tests passed, none skipped"
+
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the image
+        run: docker build -t donation-payments:ci .
+      - name: Image size
+        run: docker image ls donation-payments:ci --format '{{.Repository}}:{{.Tag}} {{.Size}}'
