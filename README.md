@@ -19,6 +19,7 @@ I designed this system and built it end to end: API, data model, queueing, failu
   workers stopped and Postgres down mid-run. Checked against the provider's own records.
 - **20× traffic peak** (5 → 100 requests/s): p95 under 4 ms, 0 errors. The peak becomes a queue, not an outage.
 - **A whole availability zone drained at the peak** in Kubernetes: 0 failed requests out of ~10,400. Runs in CI on every change to the cluster setup.
+- **8 alerts on donations and payments, each unit-tested**: a queue outage paged the on-call in 2 minutes while donors noticed nothing.
 - **Every safeguard is tested by breaking it**: remove the unique index, the PDB or the signature check, and a test or a check goes red.
 
 **[FAQ](docs/FAQ.md)**: can a donor be charged twice, what happens when the provider times out or the database goes down,
@@ -231,6 +232,54 @@ Prometheus scrapes the API and every worker replica; Grafana comes up with three
 - **API:** requests, 5xx share and p95 by route pattern (`GET /donations/{id}`, never the raw path).
 - Retries, give-ups, reconciliation requeues, webhooks by result.
 
+## Operations: knowing before donors do
+
+Resilience keeps donations safe; operations make sure people find out when something breaks, without being woken up for nothing.
+For a fundraising platform the cost of a problem is counted in donations: a payment path that is quietly stuck through
+a campaign evening loses money and trust, and the team learns about it from angry donors the next morning.
+
+![An alert firing while the message queue is down](docs/images/alert-firing.png)
+
+*NATS stopped for four minutes on the local stack. The API kept accepting donations into the outbox, `OutboxNotPublishing`
+fired after two minutes, and when NATS came back the twelve waiting donations were paid within seconds and the alert cleared.
+This check found two real bugs, both fixed: after two minutes the NATS client gave up reconnecting for good, and the backlog
+gauge read 0 exactly while tasks piled up.*
+
+**What the service promises** (service level objectives, measured by the tests and runs above):
+
+| Promise to donors and the NPO | Target | How it is measured |
+|---|---|---|
+| A donation is confirmed quickly | 95% of requests under 300 ms | `http_request_duration_seconds`; k6 fails the run above it |
+| A donation is accepted | under 1% of requests fail | `http_requests_total` by code; k6 threshold |
+| A charged donation is never lost or charged twice | 0, always | chaos check against the provider's records, in CI weekly |
+| Every donation gets a final answer | nothing in progress for long | `queue_pending_tasks`, `outbox_backlog`, reconciliation |
+
+**Alerts** ([`deploy/prometheus/alerts.yml`](deploy/prometheus/alerts.yml)): `page` means money is at risk now, `ticket` means look today, nothing is lost yet.
+
+| Alert | What it means in plain words | Fires after | Level |
+|---|---|---|---|
+| `DonationSuccessRateLow` | fewer than 90% of donations succeed; not raised on a quiet night with a handful of donations | 10 min | page |
+| `OutboxNotPublishing` | donations are accepted but payments do not start (queue down) | 2 min | page |
+| `PaymentQueueNotDraining` | over 1,000 payments have waited for 15 minutes; a peak that clears does not count | 15 min | page |
+| `NoPaymentWorkers` | nothing is processing payments | 2 min | page |
+| `DonationAPIErrors` | over 5% of donation requests fail | 5 min | page |
+| `PaymentProviderUnavailable` | the circuit breaker has not closed for 10 minutes: the provider is down | 10 min | page |
+| `PaymentRetriesExhausted` | a payment ran out of retries; reconciliation will settle it | at once | ticket |
+| `ReconciliationSettlingTooMuch` | the safety net settles over 10% of donations: webhooks or tasks are going missing | 15 min | ticket |
+
+Every alert has a unit test ([`alerts_test.yml`](deploy/prometheus/alerts_test.yml), `promtool test rules`, run in CI):
+it fires on its problem and stays quiet on the normal situation that looks like it, such as a peak that drains or one worker of two restarting.
+Each test was checked by breaking the rule: a plain queue threshold pages on every peak, and a missing `for` pages on a blip.
+
+**What this gives the business**
+
+- **Problems found in minutes, not from donor complaints.** Each alert is about donations and payments, not CPU or disk, so it fires when donors are affected and only then.
+- **No lost money during an outage.** The design keeps donations safe while something is down; the alert tells the team to fix the cause, not to recover lost data.
+- **No alert fatigue.** Thresholds ignore normal peaks and quiet hours, and only "money at risk now" wakes someone up. An on-call engineer who trusts the pager reacts faster.
+- **Every number is checkable.** The dashboard counts come from the database, and the alerts are tested like code, so a release cannot silently break monitoring.
+
+Routing to people (Alertmanager to Slack or PagerDuty) is left out: it is configuration for a specific team.
+
 ## Run
 
 **In the browser, nothing to install:**
@@ -297,7 +346,7 @@ the test fails.
 
 | Workflow | When | What |
 |---|---|---|
-| CI | every push and pull request | gofmt, `go vet`, `govulncheck`, all tests with `-race` against real Postgres and NATS, image build, `trivy` image scan |
+| CI | every push and pull request | gofmt, `go vet`, `govulncheck`, all tests with `-race` against real Postgres and NATS, alert rule tests (`promtool`), image build, `trivy` image scan |
 | Chaos | payment path changes, weekly, on demand | the compose stack and `scripts/chaos.py` with 1,000 donations |
 | Zone drain | Kubernetes setup changes, on demand | kind with three zones, zone-a drained at the 20× peak |
 
@@ -342,7 +391,7 @@ Go standard library and `trivy` found one in a NATS dependency, fixed by updatin
 | `load/donations.js` | k6 load test |
 | `.github/workflows` | CI (lint, tests, vulnerability scans, image), chaos check, zone drain in kind |
 | `deploy/k8s`, `deploy/kind` | Kubernetes manifests (kustomize) and the 3-zone kind cluster |
-| `deploy/prometheus`, `deploy/grafana` | Prometheus config, Grafana provisioning and dashboard |
+| `deploy/prometheus`, `deploy/grafana` | Prometheus config, alert rules and their tests, Grafana provisioning and dashboards |
 | `scripts/k8s-up.sh`, `scripts/zone-drain.sh` | bring up kind, drain a zone under load |
 
 ## Next

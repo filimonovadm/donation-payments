@@ -94,6 +94,8 @@ On a normal shutdown (deploy, scale-down) a worker finishes the current task and
 
 Donations are still accepted; payment tasks wait in the outbox table and are published when the queue returns.
 Readiness deliberately does not depend on the queue: a queue outage must not stop the intake of donations.
+The `OutboxNotPublishing` alert pages after two minutes. Checked live: NATS down for four minutes, donors noticed nothing,
+the waiting donations were paid within seconds of its return. The NATS client reconnects for as long as it takes.
 
 ---
 
@@ -136,6 +138,14 @@ payments hang. Prometheus metrics and a Grafana dashboard ship with the system: 
 queue and outbox backlog, provider outcomes, breaker state per worker, retries, and **who settled each donation**
 (worker, webhook or reconciliation: a growing share of reconciliation means the main path is losing something).
 → [`metrics.go`](../internal/metrics/metrics.go), [`deploy/grafana`](../deploy/grafana)
+
+### Who gets woken up, and when?
+
+Eight alert rules ship with the system, all about donations and payments: success rate, payments not starting, the queue not
+draining, no workers, API errors, the provider down, retries exhausted, reconciliation settling too much. Six of them page
+(money at risk now), two open a ticket. Thresholds ignore what is normal: a peak that drains, a quiet night with two donations,
+one worker of two restarting. Every rule has a unit test that it fires on its problem and stays quiet on the look-alike,
+run in CI. → [`alerts.yml`](../deploy/prometheus/alerts.yml), [`alerts_test.yml`](../deploy/prometheus/alerts_test.yml)
 
 ### Can someone fake a "payment succeeded" webhook?
 
@@ -183,7 +193,7 @@ and a retry topic).
 ### What would production need on top of this?
 
 A managed database with replicas across zones and backups; a three-node JetStream cluster; a migration tool; secrets from a
-secret store with rotation; autoscaling workers on queue lag (KEDA) instead of CPU; alert rules on the indicators above.
+secret store with rotation; autoscaling workers on queue lag (KEDA) instead of CPU; Alertmanager routing alerts to the team's chat and pager.
 The application code does not change.
 
 ---
