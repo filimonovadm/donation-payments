@@ -65,46 +65,42 @@ charges and then loses the answer, and sends signed webhooks late and twice.
 
 ## Architecture
 
-Green boxes and solid arrows are implemented; grey dashed ones are planned.
+A request reaches the API through the node's port (`NodePort`, on `localhost:8080` in the sandbox) and the `api` Service,
+which balances over the ready API pods, one per zone: a pod that is not ready or is leaving its node gets no traffic.
+In a company a load balancer and an Ingress or Gateway API controller sit in front of the same Service
+([Deploying it](docs/deployment.md#in-a-company)). A global load balancer across regions is not built.
 
 ```mermaid
 flowchart LR
     donor(["Donor<br/>widget on an NPO site"])
+    port["localhost:8080<br/>kind port mapping"]
 
-    subgraph edge ["Edge"]
-        lb["Global LB / GeoDNS<br/>health checks"]
+    subgraph k8s ["Kubernetes cluster · 3 zones"]
+        np["NodePort 30080<br/>kube-proxy"]
+        svc["Service api<br/>ready pods only"]
+        api["donation-api × 3<br/>Idempotency-Key<br/>outbox relay<br/>webhooks: HMAC"]
+        worker["payment-worker × 3<br/>retries · breaker<br/>reconciliation"]
     end
 
-    subgraph k8s ["Kubernetes · 3 zones"]
-        api["donation-api<br/>Idempotency-Key<br/>outbox relay"]
-        wh["POST /webhooks/provider<br/>HMAC · event_id"]
-        worker["payment-worker<br/>retries · circuit breaker<br/>reconciliation"]
+    subgraph out ["Outside the cluster"]
+        db[("Postgres")]
+        q[["NATS JetStream"]]
     end
 
-    subgraph data ["Outside the cluster · managed services"]
-        db[("Postgres<br/>donations · outbox<br/>provider_events")]
-        q[["NATS JetStream<br/>work queue, dedup"]]
-    end
+    psp["Payment provider<br/>mock with faults"]
 
-    psp["Mock payment provider<br/>timeouts · 5xx · late and<br/>duplicate webhooks"]
-    obs["Prometheus + Grafana<br/>SLI: successful donations"]
-
-    donor --> api
-    donor -.-> lb -.-> api
-    api --> db
-    api -->|relay| q --> worker --> psp
-    worker --> db
-    psp -->|webhook| wh --> db
-    worker -->|status lookup| psp
-    api -->|metrics| obs
-    worker -->|metrics| obs
+    donor --> port --> np --> svc --> api
+    api -->|donation + task| db
+    api -->|publish task| q
+    q -->|deliver| worker
+    worker -->|status| db
+    worker -->|charge| psp
+    psp -.->|signed webhooks| np
 
     classDef done fill:#d3f9d8,stroke:#2b8a3e,color:#1b4332
-    classDef planned fill:#f1f3f5,stroke:#868e96,stroke-dasharray:5 5,color:#495057
     classDef ext fill:#e7f5ff,stroke:#1971c2,color:#0b3d6b
-    class api,db,q,worker,wh,obs done
-    class lb planned
-    class donor,psp ext
+    class np,svc,api,worker,db,q done
+    class donor,psp,port ext
 ```
 
 ### Life of one donation

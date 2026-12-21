@@ -89,55 +89,48 @@ arrives as one Helm chart that asks for them by address and never carries a pass
 
 ```mermaid
 flowchart LR
-    donor(["Donors<br/>widget on NPO sites"])
-    psp["Payment provider<br/>external"]
+    donor(["Donors"])
+    psp["Payment<br/>provider"]
+    lb["Cloud load<br/>balancer"]
 
-    subgraph company ["Company infrastructure"]
-        subgraph cluster ["Kubernetes cluster · 3 zones"]
-            ingress["Ingress /<br/>load balancer"]
-            subgraph ns ["namespace donations · Helm chart from this repo"]
-                api["api × 3<br/>one per zone · PDB · HPA"]
-                worker["worker × 3<br/>one per zone · PDB"]
-                secret["ExternalSecret<br/>→ Secret"]
-                mon["alert rules · dashboards<br/>(files in this repo)"]
-            end
-            eso["External Secrets<br/>Operator"]
-            agent["metrics agent"]
+    subgraph cluster ["Kubernetes cluster · 3 zones"]
+        gw["Gateway API<br/>or Ingress controller"]
+        subgraph ns ["namespace donations · this repo's Helm chart"]
+            svc["Service api"]
+            api["api × 3"]
+            worker["worker × 3"]
         end
-        pg[("Managed Postgres<br/>replicas in 3 zones")]
-        nats[["NATS JetStream<br/>3 nodes · R3"]]
-        vault[("Vault · Secrets Manager<br/>Yandex Lockbox")]
-        prom["Prometheus · alerts<br/>central, all clusters"]
-        graf["Grafana"]
-        cd["CI · registry ·<br/>GitOps (Argo CD)"]
+        addons["platform add-ons:<br/>External Secrets Operator<br/>metrics agent"]
     end
 
-    donor --> ingress --> api
+    subgraph shared ["Company services"]
+        pg[("Managed Postgres")]
+        nats[["NATS JetStream R3"]]
+        vault[("Vault /<br/>Secrets Manager")]
+        prom["Prometheus + Grafana<br/>alerts, dashboards"]
+    end
+
+    donor --> lb --> gw --> svc --> api
+    psp -.->|signed webhooks| lb
     api --> pg
-    api --> nats --> worker
-    worker --> pg
-    worker --> psp
-    psp -->|signed webhooks| ingress
-    vault --> eso --> secret
-    secret --> api
-    secret --> worker
-    agent -->|scrapes /metrics| api
-    agent -->|scrapes /metrics| worker
-    agent -->|remote write| prom
-    mon -.-> prom
-    prom --> graf
-    cd -->|helm upgrade| ns
+    api --> nats --> worker --> psp
+    addons -.->|secrets| vault
+    addons -.->|metrics| prom
 
     classDef app fill:#d3f9d8,stroke:#2b8a3e,color:#1b4332
     classDef plat fill:#e7f5ff,stroke:#1971c2,color:#0b3d6b
     classDef ext fill:#f1f3f5,stroke:#868e96,color:#343a40
-    class api,worker,secret,mon app
-    class ingress,eso,agent,prom,pg,nats,vault,graf,cd plat
+    class svc,api,worker app
+    class lb,gw,addons,pg,nats,vault,prom plat
     class donor,psp ext
 ```
 
+A request comes through the cloud load balancer and the platform's Gateway API or Ingress controller to the `api` Service, which
+balances over the ready pods; in the sandbox the same Service is reached through a NodePort instead, with no Ingress or Gateway.
 Green is what this repository ships: one Helm chart, plus alert rules and dashboards as files. Blue is what the
-company's platform already runs; locally each blue box has a stand-in in `sandbox/`, one to one.
+company's platform already runs; locally each blue box has a stand-in in `sandbox/`, one to one. The pods use the blue services
+by address from `values.yaml`: the database, the queue, the secret store (through the Operator) and the monitoring (through the
+agent). Deploys come from CI or GitOps as `helm upgrade`.
 
 ## Secrets
 
@@ -219,7 +212,7 @@ helm install donations deploy/helm/donation-payments -n donations -f my-values.y
 | Queue | one NATS container | 3-node JetStream cluster, R3 streams | `natsUrl` |
 | Secrets | Vault in dev mode, a container | the company's Vault, AWS Secrets Manager, Yandex Lockbox | a `ClusterSecretStore` from the platform team; `externalSecret.secretStoreRef`, `remotePath` |
 | Payment provider | mock with injected faults | the provider's test mode, then live | `providerUrl`, and a client for its API ([one interface](../internal/payment/processor.go)) |
-| Traffic in | a NodePort on localhost:8080 | the company's ingress or load balancer | `api.service.type` (ClusterIP by default) and an Ingress |
+| Traffic in | a NodePort on localhost:8080 | load balancer → Gateway API or Ingress controller → Service | `api.service.type: ClusterIP`, plus an HTTPRoute or Ingress |
 | Metrics | Prometheus agent in the cluster, Prometheus and Grafana outside | the company's collector and central Prometheus / Grafana | load the alert rules and dashboards from `sandbox/infra/monitoring` |
 | Images | built locally, loaded into kind | the company registry, pushed by CI | `image.repository`, `image.tag` |
 | Deploys | `sandbox/app/up.sh` | GitOps (Argo CD, Flux) or `helm upgrade` from CI | a values file per environment |
