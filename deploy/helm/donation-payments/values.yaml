@@ -1,6 +1,6 @@
 # The chart installs donation-payments only (api, worker). Postgres, NATS,
 # the payment provider and the secret store are outside the cluster: their
-# addresses are required below. Local values for kind: values-kind.yaml.
+# addresses are required below. Local values for kind: local/kind/values.yaml.
 # Resource names are fixed (api, worker), so one release per namespace.
 
 image:
@@ -19,7 +19,7 @@ secretName: donation-secrets
 
 externalSecret:
   enabled: false
-  # The store, set up by the platform team (deploy/kind/secret-store.yaml).
+  # The store, set up by the platform team (local/kind/secret-store.yaml).
   secretStoreRef:
     kind: SecretStore          # or ClusterSecretStore, shared by namespaces
     name: vault

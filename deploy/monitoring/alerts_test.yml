@@ -1,6 +1,6 @@
 # Unit tests for alerts.yml: each alert fires on the problem it is for
 # and stays quiet on the normal situation that looks like it.
-#   promtool test rules deploy/prometheus/alerts_test.yml
+#   promtool test rules deploy/monitoring/alerts_test.yml
 rule_files:
   - alerts.yml
 

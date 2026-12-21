@@ -9,7 +9,8 @@ on:
     branches: [main]
     paths:
       - deploy/helm/**
-      - deploy/kind/**
+      - local/**
+      - docker-compose.yml
       - scripts/k8s-up.sh
       - scripts/zone-drain.sh
       - .github/workflows/zone-drain.yml

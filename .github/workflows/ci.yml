@@ -84,11 +84,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: promtool check config
         run: |
-          docker run --rm -v "$PWD/deploy/prometheus:/etc/prometheus" --entrypoint promtool \
+          docker run --rm -v "$PWD/local/prometheus.yml:/etc/prometheus/prometheus.yml" \
+            -v "$PWD/deploy/monitoring/alerts.yml:/etc/prometheus/alerts.yml" --entrypoint promtool \
             prom/prometheus:v3.5.0 check config /etc/prometheus/prometheus.yml
       - name: promtool test rules
         run: |
-          docker run --rm -v "$PWD/deploy/prometheus:/etc/prometheus" -w /etc/prometheus --entrypoint promtool \
+          docker run --rm -v "$PWD/deploy/monitoring:/etc/prometheus" -w /etc/prometheus --entrypoint promtool \
             prom/prometheus:v3.5.0 test rules alerts_test.yml
 
   # The Helm chart: lint, render the kind and the production-like setups,
@@ -102,10 +103,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: helm version
       - name: helm lint
-        run: helm lint "$CHART" --strict -f "$CHART/values-kind.yaml"
+        run: helm lint "$CHART" --strict -f local/kind/values.yaml
       - name: render for kind (secrets from Vault through an ExternalSecret)
         run: |
-          helm template donations "$CHART" -f "$CHART/values-kind.yaml" > kind.yaml
+          helm template donations "$CHART" -f local/kind/values.yaml > kind.yaml
           grep -q "^kind: ExternalSecret" kind.yaml || { echo "no ExternalSecret"; exit 1; }
       - name: render for production (managed database and queue, company secret store)
         run: |

@@ -38,7 +38,7 @@ kind load docker-image grafana/k6:1.2.3 --name donations >/dev/null 2>&1 || true
 $NS create configmap k6-script --from-file=load/donations.js --dry-run=client -o yaml | $NS apply -f - >/dev/null
 $NS delete job k6-load --ignore-not-found >/dev/null
 start=$(sql "SELECT now()")
-$K apply -f deploy/kind/k6-job.yaml >/dev/null
+$K apply -f local/kind/k6-job.yaml >/dev/null
 echo "--- k6 started, draining $ZONE in ${DRAIN_AFTER}s"
 
 sleep "$DRAIN_AFTER"

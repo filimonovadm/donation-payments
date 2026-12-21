@@ -1,4 +1,4 @@
-# Local kind cluster (deploy/kind/cluster.yaml). Everything but the app runs
+# Local kind cluster (local/kind/cluster.yaml). Everything but the app runs
 # outside the cluster, in docker-compose.yml on the cluster's Docker network:
 # pods reach those containers by name. Passwords come from the Vault
 # container through External Secrets Operator (set up by scripts/k8s-up.sh).

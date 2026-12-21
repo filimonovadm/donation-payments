@@ -1,6 +1,6 @@
 # Alerts on what matters for payments: donors charged, payments stuck,
 # safety nets firing more than they should. Tested by alerts_test.yml:
-#   promtool test rules deploy/prometheus/alerts_test.yml
+#   promtool test rules deploy/monitoring/alerts_test.yml
 #
 # severity: page = wake someone up, money or donations are at risk now;
 #           ticket = look at it today, nothing is lost yet.

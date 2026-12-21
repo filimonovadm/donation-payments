@@ -19,7 +19,7 @@ METRICS_SERVER=https://github.com/kubernetes-sigs/metrics-server/releases/downlo
 # The cluster comes first: it creates the Docker network "kind" that the
 # compose services join, so pods reach them by container name.
 if ! kind get clusters | grep -qx "$CLUSTER"; then
-  kind create cluster --config deploy/kind/cluster.yaml
+  kind create cluster --config local/kind/cluster.yaml
 fi
 
 # --- passwords --------------------------------------------------------
@@ -53,13 +53,13 @@ if ! $K -n kube-system get deployment metrics-server -o jsonpath='{.spec.templat
 fi
 
 echo "--- metrics: the cluster's agent sends to the central Prometheus"
-$K apply -f deploy/kind/prometheus-agent.yaml >/dev/null
+$K apply -f local/kind/prometheus-agent.yaml >/dev/null
 
 # --- secrets: Vault + External Secrets Operator ------------------------
 vault() { docker exec -i -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN="$VAULT_ROOT_TOKEN" donations-vault vault "$@"; }
 
 echo "--- cluster side of Vault: a token reviewer account"
-$K apply -f deploy/kind/vault-auth.yaml >/dev/null
+$K apply -f local/kind/vault-auth.yaml >/dev/null
 until $K -n vault get secret vault-auth-token -o jsonpath='{.data.token}' | grep -q .; do sleep 1; done
 
 echo "--- External Secrets Operator"
@@ -85,9 +85,9 @@ vault write auth/kubernetes/role/donations \
 
 echo "--- app (Helm chart deploy/helm/donation-payments)"
 $K create namespace donations --dry-run=client -o yaml | $K apply -f - >/dev/null
-$K apply -f deploy/kind/secret-store.yaml >/dev/null
+$K apply -f local/kind/secret-store.yaml >/dev/null
 helm upgrade --install donations deploy/helm/donation-payments --kube-context "kind-$CLUSTER" \
-  -n donations -f deploy/helm/donation-payments/values-kind.yaml --wait --timeout 5m >/dev/null
+  -n donations -f local/kind/values.yaml --wait --timeout 5m >/dev/null
 $K -n donations wait externalsecret/donation-secrets --for=condition=Ready --timeout=60s
 # The image tag stays "dev", and the Secret may have changed in Vault:
 # restart so pods pick up both.
