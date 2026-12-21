@@ -187,9 +187,9 @@ Pausing the consumer while the breaker is open cut retries from 8,086 to 361 in 
 ![Business view of a chaos run](docs/images/grafana-chaos.png)
 
 *The business dashboard after a shorter run (400 donations, same faults). The counts at the top come straight from the database:
-every donation ended succeeded or declined, none is still in progress. While Postgres was down, requests waited up to 10 seconds
-before failing (bottom panel), and the widget retried with the same key, so no donor was charged twice. Lost provider answers
-show in the payment result time: those donations waited for a late webhook or reconciliation.*
+every donation ended succeeded or declined, none is still in progress. While Postgres was down, requests got a "try again" (503)
+within 3 seconds (orange; bottom panel) and the widget retried with the same key, so no donor was charged twice. Lost provider
+answers show in the payment result time: those donations waited for a late webhook or reconciliation.*
 
 ### Load: a 20× peak
 
@@ -281,7 +281,7 @@ Each alert links to its **[runbook](docs/runbooks.md)** and has unit tests ([`al
 and when NATS came back the waiting donations were paid within seconds. This drill found two real bugs, both fixed: the NATS client
 gave up reconnecting for good after two minutes, and the backlog gauge read 0 exactly while tasks piled up.*
 
-**[Postmortems](docs/postmortems.md)**: five problems the checks found, written up as incidents: cause, fix, lessons.
+**[Postmortems](docs/postmortems.md)**: six problems the checks found, written up as incidents: cause, fix, lessons.
 
 ## Run
 

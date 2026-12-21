@@ -11,6 +11,7 @@ checks on the local stack or in CI, before any donor was affected; the "impact" 
 | 3 | [A routine deploy put two of three API pods in one zone](#3-a-routine-deploy-put-two-of-three-api-pods-in-one-zone) | zone drain preparation | `7ea9a56` |
 | 4 | [The chaos check could not catch the bug it was written for](#4-the-chaos-check-could-not-catch-the-bug-it-was-written-for) | breaking the worker on purpose | `99a51b1`, `2149f39` |
 | 5 | [The dashboard showed 29 donations lost that were not](#5-the-dashboard-showed-29-donations-lost-that-were-not) | reviewing a load test | `5b3892c` |
+| 6 | [Donors waited 10 seconds while the database was down](#6-donors-waited-10-seconds-while-the-database-was-down) | a new dashboard panel during a chaos run | `9706824` |
 
 ---
 
@@ -127,3 +128,26 @@ latency and alerts.
 **Verified.** 9,449 received, 9,449 succeeded, 0 in progress; stopping the worker makes "Still in progress" go to 1 and back.
 
 **Lessons.** Use exact sources for numbers people will act on; label estimates as estimates.
+
+## 6. Donors waited 10 seconds while the database was down
+
+**Summary.** With Postgres stopped for 10 seconds, donation requests hung until the client gave up (about 10 s) instead of
+getting a quick "try again".
+
+**Impact (had it reached production).** During a database failover every donor would stare at a spinner for as long as their
+browser allowed, and many would leave. No double charges: a retry uses the same key.
+
+**Detection.** A new panel, the time to accept a donation, on a chaos run: its p95 was 7.8 s where earlier runs showed milliseconds.
+
+**Root cause.** Nothing limited how long a request waits for the database. Earlier the API ran next to Postgres in Docker Compose,
+where a stopped container's name stops resolving and the connection fails at once. In the cluster the address stays and a stopped
+host does not refuse connections, so the wait lasted until the client's own timeout.
+
+**Fix.** Every database call in the API gets 3 s; on timeout the answer is 503 with `Retry-After`. The connection string sets
+`connect_timeout=2`. A test with a database that never answers fails without either.
+
+**Verified.** Same chaos run: 29 quick 503s retried by the widget with the same key, acceptance p95 3.5 s instead of 7.8 s,
+all 7 checks pass.
+
+**Lessons.** Every call over the network needs a time limit of its own; how a dependency fails depends on the network around it,
+so moving a service is a reason to repeat its failure drills.
