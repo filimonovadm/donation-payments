@@ -34,6 +34,9 @@ spec:
           # places new pods around old ones that are about to go, and the
           # spread is lost once they are gone.
           matchLabelKeys: [pod-template-hash]
+          # A drained (cordoned) node does not count as a zone to fill;
+          # otherwise an evicted pod would wait for it and stay Pending.
+          nodeTaintsPolicy: Honor
       terminationGracePeriodSeconds: 30
       containers:
         - name: api

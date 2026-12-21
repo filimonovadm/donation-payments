@@ -1,0 +1,26 @@
+# The k6 load test as a Job inside the cluster (used by scripts/zone-drain.sh).
+# Pinned to zone-c: it plays the outside client and must not be drained.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: k6-load
+  namespace: donations
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        topology.kubernetes.io/zone: zone-c
+      containers:
+        - name: k6
+          image: grafana/k6:1.2.3
+          args: ["run", "/load/donations.js"]
+          env:
+            - {name: API_URL, value: "http://api:8080"}
+            - {name: BASE_RPS, value: "5"}
+          volumeMounts:
+            - {name: script, mountPath: /load}
+      volumes:
+        - name: script
+          configMap: {name: k6-script}

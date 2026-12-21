@@ -21,6 +21,9 @@ spec:
             matchLabels: {app: worker}
           # Count only pods of the same revision (see api.yaml).
           matchLabelKeys: [pod-template-hash]
+          # A drained (cordoned) node does not count as a zone to fill;
+          # otherwise an evicted pod would wait for it and stay Pending.
+          nodeTaintsPolicy: Honor
       # On SIGTERM the worker finishes its batch and hands the rest back to
       # the queue; a charge may take up to CHARGE_TIMEOUT (10 s).
       terminationGracePeriodSeconds: 30
