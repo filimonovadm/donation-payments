@@ -7,6 +7,7 @@
 ![Kubernetes](https://img.shields.io/badge/Kubernetes-3%20zones-326CE5?logo=kubernetes&logoColor=white)
 ![NATS JetStream](https://img.shields.io/badge/NATS-JetStream-27AAE1?logo=natsdotio&logoColor=white)
 ![Postgres](https://img.shields.io/badge/Postgres-17-4169E1?logo=postgresql&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 Payment intake backend for online fundraising. Donors give to non-profits through a widget embedded on the NPO's site,
 and the backend must accept every donation exactly once: through traffic peaks, payment provider failures and the loss of a whole availability zone.
@@ -383,3 +384,7 @@ At the root is the product; everything that stands in for a company on one machi
 
 - Scale the worker on queue lag (KEDA on JetStream consumer pending) instead of a fixed replica count.
 - Two regions behind a health-checked load balancer, with failover.
+
+## License
+
+[MIT](LICENSE)
