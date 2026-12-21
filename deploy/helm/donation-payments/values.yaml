@@ -10,13 +10,21 @@ image:
 # Spread api and worker one per zone. Nodes must carry this label.
 zoneLabel: topology.kubernetes.io/zone
 
-# Secrets: either name an existing Secret (from External Secrets, Vault,
-# sealed-secrets) with keys db-password and webhook-secret, or give the
-# values here and the chart creates the Secret. Never commit real ones.
-secrets:
-  existingSecret: ""
-  dbPassword: ""
-  webhookSecret: ""
+# The chart never holds passwords. Pods read them from this Secret (keys
+# db-password and webhook-secret). Either something else creates it, or
+# externalSecret.enabled=true and External Secrets Operator builds it from
+# a secret store (Vault, AWS Secrets Manager, Yandex Lockbox, ...).
+secretName: donation-secrets
+
+externalSecret:
+  enabled: false
+  # The store, set up by the platform team (deploy/kind/secret-store.yaml).
+  secretStoreRef:
+    kind: SecretStore          # or ClusterSecretStore, shared by namespaces
+    name: vault
+  # Where the two values live in the store (in Vault KV: secret/donations).
+  remotePath: donations
+  refreshInterval: 1m
 
 database:
   host: postgres          # a managed database's endpoint when postgres.enabled=false

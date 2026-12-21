@@ -92,7 +92,7 @@ jobs:
             prom/prometheus:v3.5.0 test rules alerts_test.yml
 
   # The Helm chart: lint, render the kind and the production-like setups,
-  # and make sure it refuses to install without secrets.
+  # and make sure it never carries a password.
   helm:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -103,19 +103,18 @@ jobs:
       - run: helm version
       - name: helm lint
         run: helm lint "$CHART" --strict -f "$CHART/values-kind.yaml"
-      - name: render for kind
-        run: helm template donations "$CHART" -f "$CHART/values-kind.yaml" > /dev/null
-      - name: render for production (managed database, existing secret, no mock provider)
+      - name: render for kind (secrets from Vault through an ExternalSecret)
         run: |
-          helm template donations "$CHART" --set secrets.existingSecret=donation-secrets \
-            --set postgres.enabled=false --set nats.enabled=false --set database.host=db.example.internal > out.yaml
-          if grep -qE "name: (postgres|nats|provider)$" out.yaml; then echo "in-cluster state rendered"; exit 1; fi
-          if grep -q "^kind: Secret" out.yaml; then echo "chart made a Secret despite existingSecret"; exit 1; fi
-      - name: refuses to install without secrets
+          helm template donations "$CHART" -f "$CHART/values-kind.yaml" > kind.yaml
+          grep -q "^kind: ExternalSecret" kind.yaml || { echo "no ExternalSecret"; exit 1; }
+      - name: render for production (managed database and queue, company secret store)
         run: |
-          if helm template donations "$CHART" > /dev/null 2>&1; then
-            echo "rendered without secrets"; exit 1
-          fi
+          helm template donations "$CHART" -f "$CHART/values-production.example.yaml" > prod.yaml
+          if grep -qE "name: (postgres|nats|provider)$" prod.yaml; then echo "in-cluster state rendered"; exit 1; fi
+      - name: no passwords in the chart
+        run: |
+          if grep -h "^kind: Secret$" kind.yaml prod.yaml; then echo "the chart renders a Secret"; exit 1; fi
+          if grep -rniE "password: *[^ {]|secret: *['\"]?[a-z0-9]{8}" "$CHART"; then echo "a value looks like a password"; exit 1; fi
 
   image:
     runs-on: ubuntu-24.04

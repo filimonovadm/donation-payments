@@ -3,3 +3,4 @@
 /bin/
 .DS_Store
 __pycache__/
+.kind-secrets

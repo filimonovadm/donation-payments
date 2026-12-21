@@ -1,0 +1,35 @@
+# Example values for installing into a company's cluster. Copy it, fill in
+# the <...> parts, and keep the copy next to the other environments (GitOps
+# repo, CI variables). Nothing here is secret: passwords stay in the store.
+#
+#   helm install donations deploy/helm/donation-payments -n donations \
+#     -f values-production.yaml
+
+image:
+  repository: <registry>/donation-payments   # pushed by your CI
+  tag: <git-sha>
+
+# Managed services instead of the in-cluster single instances.
+postgres:
+  enabled: false
+nats:
+  enabled: false
+database:
+  host: <managed-postgres-endpoint>
+  sslmode: require
+natsUrl: nats://<jetstream-cluster>:4222   # 3 nodes, one per zone, R3 streams
+providerUrl: https://<payment-provider-api>
+
+# Passwords from the company's secret store through External Secrets
+# Operator. The store and the login are set up once by the platform team
+# (a ClusterSecretStore); the values live at <remotePath>.
+externalSecret:
+  enabled: true
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: <company-secret-store>
+  remotePath: <teams/fundraising/donations>
+
+api:
+  autoscaling:
+    maxReplicas: 12

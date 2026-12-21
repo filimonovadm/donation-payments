@@ -28,7 +28,6 @@ spec:
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8080"
-        {{- include "dp.secretChecksum" . | nindent 8 }}
     spec:
       # One replica per zone: losing a zone loses a third of the API, not all of it.
       {{- include "dp.zoneSpread" (dict "root" . "app" "api") | nindent 6 }}

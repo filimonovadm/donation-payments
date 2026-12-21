@@ -14,7 +14,6 @@ spec:
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "9100"
-        {{- include "dp.secretChecksum" . | nindent 8 }}
     spec:
       {{- include "dp.zoneSpread" (dict "root" . "app" "worker") | nindent 6 }}
       # On SIGTERM the worker finishes its batch and hands the rest back to

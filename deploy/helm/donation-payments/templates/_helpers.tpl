@@ -8,7 +8,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 
 {{/* The Secret with db-password and webhook-secret. */}}
 {{- define "dp.secretName" -}}
-{{ .Values.secrets.existingSecret | default "donation-secrets" }}
+{{ .Values.secretName }}
 {{- end }}
 
 {{/* DATABASE_URL; the password comes from the DB_PASSWORD env var. */}}
@@ -31,11 +31,4 @@ topologySpreadConstraints:
     # A drained (cordoned) node does not count as a zone to fill;
     # otherwise an evicted pod would wait for it and stay Pending.
     nodeTaintsPolicy: Honor
-{{- end }}
-
-{{/* Restart pods when the Secret the chart made changes. */}}
-{{- define "dp.secretChecksum" -}}
-{{- if not .Values.secrets.existingSecret }}
-checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
-{{- end }}
 {{- end }}
