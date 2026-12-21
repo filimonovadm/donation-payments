@@ -416,25 +416,28 @@ a deploy that put two of three pods in one zone, a chaos check that could not fa
 
 ## Run
 
-The two setups side by side. Each has its own database and queue; run the one you need:
+Two independent setups of the same system, each with its own database and queue. Nothing starts on its own:
+each is started by a command, by you, by a codespace or by a CI workflow (on separate machines there).
 
 ```mermaid
 flowchart TB
-    subgraph mac ["Docker on your machine"]
-        direction TB
-        subgraph kind ["kind cluster · scripts/k8s-up.sh"]
+    subgraph k8s ["2 · Kubernetes"]
+        direction LR
+        subgraph kind ["kind cluster · 3 zones"]
             direction LR
             k_api["api × 3"] --> k_pg[("Postgres")]
             k_api --> k_nats[["NATS"]] --> k_worker["worker × 3"] --> k_psp["mock provider"]
-            k_eso["External Secrets Operator<br/>reads the Vault container"]
+            k_eso["External Secrets<br/>Operator"]
         end
-        vault[("Vault container donations-vault<br/>next to the cluster, not inside it")]
-        subgraph compose ["Docker Compose · docker compose up"]
-            direction LR
-            c_api["api"] --> c_pg[("Postgres")]
-            c_api --> c_nats[["NATS"]] --> c_worker["worker"] --> c_psp["mock provider"]
-            c_mon["Prometheus · Grafana"]
-        end
+        vault[("Vault container<br/>outside the cluster")]
+        vault --> k_eso
+    end
+
+    subgraph compose ["1 · Docker Compose"]
+        direction LR
+        c_api["api"] --> c_pg[("Postgres")]
+        c_api --> c_nats[["NATS"]] --> c_worker["worker"] --> c_psp["mock provider"]
+        c_mon["Prometheus · Grafana"]
     end
 
     classDef c fill:#fff4e6,stroke:#e8590c,color:#7c2d12
@@ -442,6 +445,13 @@ flowchart TB
     class c_api,c_pg,c_nats,c_worker,c_psp,c_mon c
     class k_api,k_pg,k_nats,k_worker,k_psp,k_eso,vault k
 ```
+
+| Setup | Started with | Started by |
+|---|---|---|
+| 1 · Docker Compose | `docker compose up` | you, a GitHub codespace (on opening), the Chaos workflow |
+| 2 · Kubernetes | `scripts/k8s-up.sh` | you, the Zone drain workflow |
+
+The CI workflow starts neither: it runs the tests against its own Postgres and NATS containers.
 
 **In the browser, nothing to install:**
 
