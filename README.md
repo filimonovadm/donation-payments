@@ -251,6 +251,11 @@ Integration tests run in their own database (`donation_test`, recreated with all
 so they can run next to the live stack. The key tests were checked against deliberately broken code: remove the protection,
 the test fails.
 
+**CI** ([`.github/workflows`](.github/workflows)): every push and pull request runs gofmt, `go vet`, all tests with `-race`
+against real Postgres and NATS, and the image build. A run with skipped tests fails: integration tests skip themselves without
+a database, and a green run that tested nothing is worse than a red one. A second workflow brings the system up in kind inside
+the runner and drains a zone at the peak; it runs on demand and when the Kubernetes setup changes. Actions are pinned to commit SHAs.
+
 ## Trade-offs
 
 - **Exactly-once is built, not given.** Delivery is at-least-once at every hop; duplicates are absorbed by the unique index,
@@ -286,6 +291,7 @@ the test fails.
 | `migrations` | SQL schema |
 | `scripts/chaos.py` | chaos check |
 | `load/donations.js` | k6 load test |
+| `.github/workflows` | CI (lint, tests, image) and the zone drain in kind |
 | `deploy/k8s`, `deploy/kind` | Kubernetes manifests (kustomize) and the 3-zone kind cluster |
 | `deploy/prometheus`, `deploy/grafana` | Prometheus config, Grafana provisioning and dashboard |
 | `scripts/k8s-up.sh`, `scripts/zone-drain.sh` | bring up kind, drain a zone under load |
