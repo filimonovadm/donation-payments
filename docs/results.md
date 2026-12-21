@@ -51,15 +51,17 @@ safeguards. Four changes, made on a throwaway branch:
 - a provider timeout is retried at once instead of becoming `unknown`;
 - reconciliation is off, so webhooks and the provider's records settle nothing.
 
-Run once, on the same sandbox; counted per donor by matching the provider's charges to our donations. 1,000 donors, the same faults as above:
+Run once, on the same sandbox; counted per donor by matching the provider's charges to our donations. 1,000 donors, each giving a random amount from €1 to €100, €49,542 in all; the same faults as above:
 
 | | Queue only | This design |
 |---|---|---|
 | Donation records | 1,110 (110 donors got two, from their own retries) | 1,000 |
 | Donors charged more than once | 340 | 0 |
-| Extra charges / amount | 670 / €33,215 | 0 |
+| Extra charges / amount on top of the €49,542 donated | 670 / €33,215 (+67%) | 0 |
 | Charged, but not shown as paid | 28 | 0 |
 | Without a final result after 10 minutes | 456 (208 never charged) | 0 |
+
+The counts are taken when the run ended, 10 minutes after the first donation.
 
 Most of the damage comes from the lost answers: the naive worker retries a timeout as a new payment, and the provider,
 which charged the first one, charges again. Real providers lose far fewer answers than half, but each one costs the same.

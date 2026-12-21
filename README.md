@@ -23,7 +23,7 @@ the left one has none of the safeguards described below.
 
 | | Queue only | This design |
 |---|---|---|
-| Donors charged more than once | **340** (670 extra charges, €33,215) | **0** |
+| Donors charged more than once | **340** (670 extra charges: €33,215 on top of the €49,542 donated) | **0** |
 | Charged, but not shown as paid | **28** | **0** |
 | Donations without a final result after 10 minutes | **456** | **0** |
 | Failed requests while a whole zone is drained at a 20× peak (one API replica, no PDB) | **64.5%** | **0** of ~10,400 |
