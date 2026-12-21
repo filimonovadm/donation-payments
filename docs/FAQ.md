@@ -168,7 +168,7 @@ No password is in the repository or the Helm chart. In Kubernetes they live in a
 and reach the pods through External Secrets Operator, which logs in with a short-lived service account token and may read one
 path only; another service account, another path or a token for another audience is refused. When Vault is down, the pods keep
 the last values and keep taking payments. Moving to a company's Vault, AWS Secrets Manager or Yandex Lockbox changes one
-SecretStore, not the application. → [README: infrastructure](../README.md#infrastructure-how-it-fits-into-a-company)
+SecretStore, not the application. → [Deploying it](deployment.md#in-a-company)
 Every change is scanned:
 `govulncheck` for vulnerabilities our code can reach, `trivy` for the image. Both found real issues on their first run,
 fixed by updating Go and a dependency.
