@@ -1,4 +1,4 @@
-// Package api — HTTP-слой приёма пожертвований.
+// Package api is the HTTP layer that takes donations.
 package api
 
 import (
@@ -45,8 +45,8 @@ func New(store donation.Store, log *slog.Logger, webhookSecret []byte) *Server {
 	return &Server{store: store, log: log, webhookSecret: webhookSecret}
 }
 
-// SetShuttingDown переводит /readyz в 503: балансировщик перестаёт слать новые запросы,
-// пока уже принятые дорабатываются.
+// SetShuttingDown turns /readyz to 503: the load balancer stops sending new
+// requests while the accepted ones finish.
 func (s *Server) SetShuttingDown() { s.shuttingDown.Store(true) }
 
 func (s *Server) Routes() http.Handler {
@@ -155,8 +155,8 @@ func validate(r createRequest) string {
 	return ""
 }
 
-// requestHash — отпечаток тела запроса. Нужен, чтобы отличить честный повтор
-// от попытки использовать тот же ключ для другого платежа.
+// requestHash fingerprints the request body: it tells an honest retry from
+// an attempt to use the same key for another payment.
 func requestHash(n donation.Input) string {
 	// The error is ignored on purpose: a struct of ints and strings
 	// always marshals, json.Marshal fails only on channels, funcs and cycles.

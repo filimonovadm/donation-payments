@@ -39,8 +39,8 @@ func run(log *slog.Logger) error {
 		return errors.New("NATS_URL is required")
 	}
 	addr := getenv("ADDR", ":8080")
-	// Пауза между «перестал быть ready» и остановкой сервера: в Kubernetes
-	// нужно время, чтобы Service убрал под из endpoints.
+	// Pause between "not ready" and server shutdown: in Kubernetes the
+	// Service needs time to drop the pod from its endpoints.
 	shutdownDelay, err := time.ParseDuration(getenv("SHUTDOWN_DELAY", "0s"))
 	if err != nil {
 		return fmt.Errorf("SHUTDOWN_DELAY: %w", err)

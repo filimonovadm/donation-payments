@@ -9,6 +9,6 @@ CREATE TABLE donations (
     created_at      timestamptz NOT NULL DEFAULT now()
 );
 
--- Главная защита от двойного платежа: два запроса с одним ключом
--- не могут оба вставить строку, даже если они пришли одновременно.
+-- The main guard against a double charge: two requests with one key
+-- cannot both insert a row, even when they arrive at the same time.
 CREATE UNIQUE INDEX donations_idempotency_key_uidx ON donations (idempotency_key);

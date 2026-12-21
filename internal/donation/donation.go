@@ -1,4 +1,4 @@
-// Package donation описывает пожертвование и хранилище для него.
+// Package donation defines a donation and its store.
 package donation
 
 import (
@@ -31,8 +31,8 @@ type Donation struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-// Input — то, что присылает клиент. Порядок и теги полей влияют на
-// хеш запроса, поэтому их нельзя менять без причины.
+// Input is what the client sends. Field order and tags feed the request
+// hash: do not change them without a reason.
 type Input struct {
 	AmountMinor int64  `json:"amount_minor"`
 	Currency    string `json:"currency"`
@@ -40,7 +40,7 @@ type Input struct {
 }
 
 var (
-	// ErrKeyReuse: тот же ключ идемпотентности уже использован с другим телом запроса.
+	// ErrKeyReuse: the idempotency key was already used with another request body.
 	ErrKeyReuse = errors.New("idempotency key reused with a different request")
 	ErrNotFound = errors.New("donation not found")
 )
@@ -58,8 +58,8 @@ type ProviderEvent struct {
 }
 
 type Store interface {
-	// Create создаёт донат. Если ключ уже встречался с тем же запросом,
-	// возвращает ранее созданный донат и created=false.
+	// Create stores a donation. If the key was seen with the same request,
+	// it returns the earlier donation and created=false.
 	Create(ctx context.Context, key, requestHash string, n Input) (d Donation, created bool, err error)
 	Get(ctx context.Context, id string) (Donation, error)
 	Ping(ctx context.Context) error

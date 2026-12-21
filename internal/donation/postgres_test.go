@@ -84,8 +84,8 @@ func createTestDB(ctx context.Context, serverDSN string) (string, error) {
 	return dsn, nil
 }
 
-// Интеграционные тесты идут против настоящего Postgres.
-// Без TEST_DATABASE_URL они пропускаются.
+// Integration tests run against a real Postgres.
+// Without TEST_DATABASE_URL they are skipped.
 func testStore(t *testing.T) *Postgres {
 	t.Helper()
 	if testDSN == "" {
@@ -149,8 +149,8 @@ func TestPostgres_KeyReuseWithDifferentHash(t *testing.T) {
 	}
 }
 
-// Самый важный тест: 50 одновременных запросов с одним ключом
-// должны создать ровно одну строку и вернуть один и тот же id.
+// The key test: 50 concurrent requests with one key must create exactly
+// one row and all return the same id.
 func TestPostgres_ConcurrentSameKeyCreatesOneRow(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
@@ -202,9 +202,9 @@ func TestPostgres_ConcurrentSameKeyCreatesOneRow(t *testing.T) {
 	}
 }
 
-// Если запись в outbox не удалась, донат тоже не должен сохраниться.
-// Чтобы сломать вставку в outbox, на время теста вешаем на таблицу
-// ограничение, которое отвергает ровно этот ключ.
+// If the outbox insert fails, the donation must not be stored either.
+// To break the outbox insert, the test adds a constraint that rejects
+// exactly this key for its duration.
 func TestPostgres_OutboxFailureRollsBackDonation(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Memory — хранилище в памяти для быстрых тестов обработчиков.
+// Memory is an in-memory store for fast handler tests.
 type Memory struct {
 	mu     sync.Mutex
 	byKey  map[string]memEntry

@@ -35,13 +35,13 @@ func (p *Postgres) Ping(ctx context.Context) error { return p.pool.Ping(ctx) }
 
 const cols = `id, amount_minor, currency, campaign_id, status, created_at`
 
-// Create опирается на уникальный индекс по idempotency_key.
-// ON CONFLICT DO NOTHING: если строка с ключом уже есть (или её прямо сейчас
-// вставляет параллельный запрос), вставка ничего не делает и не возвращает строк.
-// Тогда читаем существующую запись и сравниваем хеш запроса.
+// Create relies on the unique index on idempotency_key.
+// ON CONFLICT DO NOTHING: if a row with the key exists (or a concurrent request
+// is inserting it right now), the insert does nothing and returns no rows.
+// Then we read the existing row and compare the request hash.
 //
-// Новый донат и его задача в outbox пишутся в одной транзакции:
-// либо сохраняются оба, либо ни один. Так донат не останется без задачи.
+// The donation and its outbox task are written in one transaction: both
+// or neither, so a donation is never left without its task.
 func (p *Postgres) Create(ctx context.Context, key, hash string, n Input) (Donation, bool, error) {
 	const insert = `
 INSERT INTO donations (idempotency_key, request_hash, amount_minor, currency, campaign_id)
@@ -54,13 +54,13 @@ RETURNING ` + cols
 	if err != nil {
 		return Donation{}, false, fmt.Errorf("begin: %w", err)
 	}
-	// Rollback после Commit ничего не делает, поэтому его можно звать всегда.
+	// Rollback after Commit is a no-op, so it is safe to always call it.
 	defer tx.Rollback(ctx)
 
 	d, err := scan(tx.QueryRow(ctx, insert, key, hash, n.AmountMinor, n.Currency, n.CampaignID))
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Ключ уже занят: в этой транзакции писать нечего. Закрываем её сразу,
-		// чтобы не держать два соединения, и читаем существующую запись.
+		// The key is taken: nothing to write here. Close the transaction now
+		// so as not to hold two connections, and read the existing row.
 		tx.Rollback(ctx)
 		existing, err := p.findByKey(ctx, key, hash)
 		return existing, false, err
@@ -77,8 +77,8 @@ RETURNING ` + cols
 	return d, true, nil
 }
 
-// findByKey возвращает донат, ранее созданный с этим ключом. Если тот запрос
-// был с другим телом, это не повтор, а попытка оплатить другое: ErrKeyReuse.
+// findByKey returns the donation created earlier with this key. If that
+// request had another body, this is not a retry but another payment: ErrKeyReuse.
 func (p *Postgres) findByKey(ctx context.Context, key, hash string) (Donation, error) {
 	const sel = `SELECT ` + cols + `, request_hash FROM donations WHERE idempotency_key = $1`
 	var existingHash string
@@ -98,7 +98,7 @@ func (p *Postgres) Get(ctx context.Context, id string) (Donation, error) {
 		return Donation{}, ErrNotFound
 	}
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "22P02" { // неверный формат uuid
+	if errors.As(err, &pgErr) && pgErr.Code == "22P02" { // not a valid uuid
 		return Donation{}, ErrNotFound
 	}
 	if err != nil {
