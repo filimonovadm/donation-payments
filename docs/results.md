@@ -43,28 +43,41 @@ answers show in the payment result time: those donations waited for a late webho
 
 ## Without the safeguards
 
-The same chaos run against a version that keeps the queue, the retries and the circuit breaker but has none of the payment
-safeguards. Four changes, made on a throwaway branch:
+The same chaos run, 1,000 donations, repeated six times: once as is, then with one payment safeguard switched off, then with
+all of them off. Every version keeps the queue, the retries and the circuit breaker. Each change is a small patch in
+[`without-safeguards/`](../sandbox/checks/without-safeguards); [`run.sh`](../sandbox/checks/without-safeguards/run.sh)
+applies one, deploys it, runs the chaos check, counts the damage per donor and puts the normal version back.
+[`count.py`](../sandbox/checks/without-safeguards/count.py) matches the provider's charges to our donations when the run ends,
+10 minutes after the first donation. Each donation is a random amount from €1 to €100, about €50,000 per run.
 
-- the API treats every request as a new donation (the `Idempotency-Key` is not used to find a repeat);
-- the worker sends each attempt to the provider without an idempotency key;
-- a provider timeout is retried at once instead of becoming `unknown`;
-- reconciliation is off, so webhooks and the provider's records settle nothing.
+| Switched off | Donors charged more than once | Paid, but shown as not paid | Left without a result |
+|---|---|---|---|
+| nothing: this design | 0 | 0 | 0 |
+| API idempotency: every request is a new donation | 79 (€4,225 extra) | 0 | 0 |
+| The idempotency key at the provider: each attempt sent as a new payment | 3 | 461 | 0 |
+| Webhooks and reconciliation | 0 | 484 | 506 |
+| `unknown`: a timeout is retried at once, with the same key | 0 | 0 | 0 |
+| All of the above: the queue only | 383 (780 extra charges, €37,983 on top of €49,647) | 39 | 359 |
 
-Run once, on the same sandbox; counted per donor by matching the provider's charges to our donations. 1,000 donors, each giving a random amount from €1 to €100, €49,542 in all; the same faults as above:
+What each row shows:
 
-| | Queue only | This design |
-|---|---|---|
-| Donation records | 1,110 (110 donors got two, from their own retries) | 1,000 |
-| Donors charged more than once | 340 | 0 |
-| Extra charges / amount on top of the €49,542 donated | 670 / €33,215 (+67%) | 0 |
-| Charged, but not shown as paid | 28 | 0 |
-| Without a final result after 10 minutes | 456 (208 never charged) | 0 |
+- **API idempotency** is what stops a donor's own repeat (a double click, a retry after a network error) from becoming a second
+  donation and a second charge: 87 donors got two donations, 79 of them were charged twice.
+- **The key at the provider** matters for more than the charge: it is how a lost answer is found again. Without it the
+  worker's timeouts are settled by asking the provider about a key it never saw, and 461 donors who paid are shown as declined;
+  each of them is likely to pay again. Only 3 were charged twice here because `unknown` stopped the blind retries.
+- **Webhooks and reconciliation** are the only way a lost answer is ever settled: without them half of the donations stay
+  `unknown` and 484 donors who paid never see it.
+- **`unknown` on its own changed nothing here**: the mock provider is idempotent by key, so a retry with the same key cannot
+  charge twice. It still matters with a real provider, which can answer a retry while the first attempt is in progress, or
+  forget a key after a day; it also keeps the worker from retrying a payment it may already have made. This row is the
+  honest limit of the comparison.
+- **All of them together** do far more damage than any one: the blind retry with a new key turns every lost answer into
+  another charge, and nothing settles the rest.
 
-The counts are taken when the run ended, 10 minutes after the first donation.
-
-Most of the damage comes from the lost answers: the naive worker retries a timeout as a new payment, and the provider,
-which charged the first one, charges again. Real providers lose far fewer answers than half, but each one costs the same.
+Half of the answers lost is far more than a real provider loses, but each lost answer costs the same: a possible second
+charge or a paid donation shown as declined. To repeat the runs: `sandbox/checks/without-safeguards/run.sh` (about
+15 minutes per run; names of patches as arguments run only those).
 
 ## Load: a 20× peak
 

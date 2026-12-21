@@ -16,21 +16,24 @@ and the backend must accept every donation exactly once: through traffic peaks, 
 Payment providers such as Stripe are idempotent on their side. Double charges and lost payments come from your own side
 of the integration: the API, the database, the queue, the worker and the webhook handler that every company writes itself.
 This repository designs that side and proves it under failure: no donation lost, no donor charged twice.
-The right column comes from scripts in this repo and can be re-run; the left one from a run of a version with the four
-changes listed in **[Results](docs/results.md)**, where the details are.
+Every number below comes from a script in this repo and can be re-run; details are in **[Results](docs/results.md)**.
 
 **Same failures, with and without the safeguards.** 1,000 donations while the provider loses half of its answers, fails
-1 call in 10 and sends webhooks twice, workers stop and the database goes down. Both versions have the same queue and retries;
-the left one has none of the safeguards described below.
+1 call in 10 and sends webhooks twice, workers stop and the database goes down. Every version has the same queue and retries;
+each row switches safeguards off ([how, and what each row means](docs/results.md#without-the-safeguards)).
 
-| | Queue only | This design |
-|---|---|---|
-| Donors charged more than once | **340** (670 extra charges: €33,215 on top of the €49,542 donated) | **0** |
-| Charged, but not shown as paid | **28** | **0** |
-| Donations without a final result after 10 minutes | **456** | **0** |
-| Failed requests while a whole zone is drained at a 20× peak (one API replica, no PDB) | **64.5%** | **0** of ~10,400 |
+| Switched off | Donors charged more than once | Paid, but shown as not paid | Left without a result |
+|---|---|---|---|
+| nothing: this design | **0** | **0** | **0** |
+| idempotency in the API | 79 | 0 | 0 |
+| the idempotency key at the provider | 3 | 461 | 0 |
+| webhooks and reconciliation | 0 | 484 | 506 |
+| `unknown`: a timeout retried at once, with the same key | 0 | 0 | 0 |
+| all of them: the queue only | **383** (€37,983 on top of €49,647 donated) | 39 | 359 |
 
-Half the answers lost is far more than a real provider loses, but every lost answer is a possible double charge without them.
+Draining a whole availability zone at a 20× peak fails **0** of ~10,400 requests; with one API replica and no PDB, 64.5%.
+The `unknown` row is zero because the mock provider is idempotent by key; Results says why it still matters with a real one.
+Half of the answers lost is far more than a real provider loses, but every lost answer costs the same.
 
 **What the operations side adds:**
 
@@ -221,7 +224,7 @@ At the root is the product; everything that stands in for a company on one machi
 | `sandbox/cluster` | the 3-zone kind cluster and the platform pieces in it: External Secrets Operator, Vault login, Prometheus agent |
 | `sandbox/infra` | the services outside the cluster; `monitoring/` holds alert rules with tests and Grafana dashboards |
 | `sandbox/app` | builds the image and installs the chart into the cluster |
-| `sandbox/checks` | chaos check, k6 load test, zone drain |
+| `sandbox/checks` | chaos check, the same check with each safeguard switched off, k6 load test, zone drain |
 | `docs/` | results, operations, deployment, runbooks, postmortems, FAQ |
 
 ## Next

@@ -203,8 +203,8 @@ timeout with a new key, a task published after a crash that never comes, a webho
 idempotent only for the key you send it.
 
 This repository is that side, designed and proven under failure. With the same provider and the same queue, a version
-without the safeguards charged 340 of 1,000 donors more than once in a chaos run; this one charged none
-([Results](results.md#without-the-safeguards)). The same decisions apply with any provider: see the next questions.
+without the safeguards charged 383 of 1,000 donors more than once in a chaos run, and one without reconciliation left
+484 donors who paid shown as not paid; this one did neither ([Results](results.md#without-the-safeguards)). The same decisions apply with any provider: see the next questions.
 
 ### How do I know any of this works?
 
