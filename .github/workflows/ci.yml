@@ -75,6 +75,22 @@ jobs:
           if grep -E -- '--- SKIP' test.log; then echo "tests were skipped"; exit 1; fi
           echo "$(grep -c -- '--- PASS' test.log) tests passed, none skipped"
 
+  # Prometheus config and alert rules: syntax, then unit tests that each
+  # alert fires on its problem and stays quiet on look-alike normal traffic.
+  alerts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: promtool check config
+        run: |
+          docker run --rm -v "$PWD/deploy/prometheus:/etc/prometheus" --entrypoint promtool \
+            prom/prometheus:v3.5.0 check config /etc/prometheus/prometheus.yml
+      - name: promtool test rules
+        run: |
+          docker run --rm -v "$PWD/deploy/prometheus:/etc/prometheus" -w /etc/prometheus --entrypoint promtool \
+            prom/prometheus:v3.5.0 test rules alerts_test.yml
+
   image:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

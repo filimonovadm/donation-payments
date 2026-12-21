@@ -1,0 +1,225 @@
+# Unit tests for alerts.yml: each alert fires on the problem it is for
+# and stays quiet on the normal situation that looks like it.
+#   promtool test rules deploy/prometheus/alerts_test.yml
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # --- success rate ---------------------------------------------------------
+  - name: 40% of donations fail -> page
+    interval: 1m
+    input_series:
+      - series: 'donation_status_changes_total{status="succeeded",source="worker"}'
+        values: '0+6x40'
+      - series: 'donation_status_changes_total{status="failed",source="worker"}'
+        values: '0+4x40'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: DonationSuccessRateLow
+        exp_alerts:
+          - exp_labels: {severity: page}
+            exp_annotations:
+              summary: "Only 60% of settled donations succeeded in the last 10 minutes"
+              description: "Donors are being turned away. Check provider calls by result and the circuit breaker on the dashboard."
+
+  - name: 95% succeed -> no alert
+    interval: 1m
+    input_series:
+      - series: 'donation_status_changes_total{status="succeeded",source="worker"}'
+        values: '0+19x40'
+      - series: 'donation_status_changes_total{status="failed",source="worker"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: DonationSuccessRateLow
+        exp_alerts: []
+
+  # One success and one decline every 10 minutes: 50%, but far below the
+  # traffic guard. Spread evenly, so every 10-minute window has events.
+  - name: quiet night, half of very few donations declined -> no alert
+    interval: 1m
+    input_series:
+      - series: 'donation_status_changes_total{status="succeeded",source="worker"}'
+        values: '0+0.1x40'
+      - series: 'donation_status_changes_total{status="failed",source="worker"}'
+        values: '0+0.1x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: DonationSuccessRateLow
+        exp_alerts: []
+
+  # --- outbox -----------------------------------------------------------------
+  - name: tasks stuck in the outbox -> page after 2 minutes
+    interval: 1m
+    input_series:
+      - series: 'outbox_backlog{job="api",instance="api:8080"}'
+        values: '0 0 5 9 14 20 20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: OutboxNotPublishing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: OutboxNotPublishing
+        exp_alerts:
+          - exp_labels: {severity: page}
+            exp_annotations:
+              summary: "20 payment tasks have waited in the outbox for over 2 minutes"
+              description: "The relay cannot publish to NATS. Donations are accepted, payments do not start."
+
+  - name: outbox emptied every pass -> no alert
+    interval: 1m
+    input_series:
+      - series: 'outbox_backlog{job="api",instance="api:8080"}'
+        values: '0 3 0 0 2 0 0 0'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: OutboxNotPublishing
+        exp_alerts: []
+
+  # --- queue ------------------------------------------------------------------
+  - name: a 20x peak that drains in minutes -> no alert
+    interval: 1m
+    input_series:
+      - series: 'queue_pending_tasks{job="worker",instance="w1:9100"}'
+        values: '0 0 3000 7000 6000 5000 4000 3000 2000 1000 0x30'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: PaymentQueueNotDraining
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: PaymentQueueNotDraining
+        exp_alerts: []
+
+  - name: queue stays above 1000 -> page
+    interval: 1m
+    input_series:
+      - series: 'queue_pending_tasks{job="worker",instance="w1:9100"}'
+        values: '0x5 2000x40'
+    alert_rule_test:
+      - eval_time: 22m
+        alertname: PaymentQueueNotDraining
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: PaymentQueueNotDraining
+        exp_alerts:
+          - exp_labels: {severity: page}
+            exp_annotations:
+              summary: "Over 1000 payment tasks have waited for 15 minutes"
+              description: "Workers are not keeping up. Scale the worker or check why it is paused (circuit breaker)."
+
+  # --- workers ----------------------------------------------------------------
+  - name: the last worker is gone -> page
+    interval: 1m
+    input_series:
+      - series: 'up{job="worker",instance="w1:9100"}'
+        values: '1 1 1 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: NoPaymentWorkers
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: NoPaymentWorkers
+        exp_alerts:
+          - exp_labels: {severity: page}
+            exp_annotations:
+              summary: "No payment worker is running"
+              description: "Donations are accepted but no payment is processed."
+
+  - name: one of two workers is gone -> no alert
+    interval: 1m
+    input_series:
+      - series: 'up{job="worker",instance="w1:9100"}'
+        values: '1 1 1 0 0 0 0 0'
+      - series: 'up{job="worker",instance="w2:9100"}'
+        values: '1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: NoPaymentWorkers
+        exp_alerts: []
+
+  # --- API --------------------------------------------------------------------
+  - name: 1 in 6 donation requests fails -> page
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{route="POST /donations",code="201"}'
+        values: '0+100x20'
+      - series: 'http_requests_total{route="POST /donations",code="503"}'
+        values: '0+20x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: DonationAPIErrors
+        exp_alerts:
+          - exp_labels: {severity: page}
+            exp_annotations:
+              summary: "16.67% of donation requests fail with 5xx"
+              description: "Usually the database. Clients retry with the same key, but donors wait or give up."
+
+  # --- provider ---------------------------------------------------------------
+  - name: breaker keeps reopening for 10 minutes -> page
+    interval: 1m
+    input_series:
+      - series: 'circuit_breaker_state{job="worker",instance="w1:9100"}'
+        values: '0 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: PaymentProviderUnavailable
+        exp_alerts:
+          - exp_labels: {severity: page, job: worker, instance: "w1:9100"}
+            exp_annotations:
+              summary: "Circuit breaker on w1:9100 has not closed for 10 minutes"
+              description: "The payment provider is failing. Donations wait as pending; check the provider's status page."
+
+  - name: breaker opens once and closes -> no alert
+    interval: 1m
+    input_series:
+      - series: 'circuit_breaker_state{job="worker",instance="w1:9100"}'
+        values: '0 0 1 2 0x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PaymentProviderUnavailable
+        exp_alerts: []
+
+  # --- safety nets ------------------------------------------------------------
+  - name: a task ran out of retries -> ticket
+    interval: 1m
+    input_series:
+      - series: 'task_give_ups_total{job="worker",instance="w1:9100"}'
+        values: '0 0 0 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: PaymentRetriesExhausted
+        exp_alerts:
+          - exp_labels: {severity: ticket}
+            exp_annotations:
+              summary: "1 payment tasks ran out of retries in 15 minutes"
+              description: "Their donations stay pending until reconciliation settles them. Look for the cause in the worker log."
+
+  - name: reconciliation settles a third of donations -> ticket
+    interval: 1m
+    input_series:
+      - series: 'donation_status_changes_total{status="succeeded",source="worker"}'
+        values: '0+4x60'
+      - series: 'donation_status_changes_total{status="succeeded",source="reconciler"}'
+        values: '0+2x60'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: ReconciliationSettlingTooMuch
+        exp_alerts:
+          - exp_labels: {severity: ticket}
+            exp_annotations:
+              summary: "Reconciliation settled 33.33% of donations in 30 minutes"
+              description: "Webhooks may not be arriving, or tasks are being lost before the worker."
+
+  - name: reconciliation settles 2% -> no alert
+    interval: 1m
+    input_series:
+      - series: 'donation_status_changes_total{status="succeeded",source="worker"}'
+        values: '0+49x60'
+      - series: 'donation_status_changes_total{status="succeeded",source="reconciler"}'
+        values: '0+1x60'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: ReconciliationSettlingTooMuch
+        exp_alerts: []

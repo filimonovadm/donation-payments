@@ -1,0 +1,101 @@
+# Alerts on what matters for payments: donors charged, payments stuck,
+# safety nets firing more than they should. Tested by alerts_test.yml:
+#   promtool test rules deploy/prometheus/alerts_test.yml
+#
+# severity: page = wake someone up, money or donations are at risk now;
+#           ticket = look at it today, nothing is lost yet.
+# Thresholds are starting points, to be tuned on real traffic.
+groups:
+  - name: donations
+    rules:
+      # The SLI. Card declines count as failed here; a production SLO would
+      # leave out declines with a reason label. The traffic guard keeps a
+      # quiet night (two donations, one declined) from paging anyone.
+      - alert: DonationSuccessRateLow
+        expr: |
+          sum(rate(donation_status_changes_total{status="succeeded"}[10m]))
+            / sum(rate(donation_status_changes_total{status=~"succeeded|failed"}[10m])) < 0.9
+          and sum(rate(donation_status_changes_total{status=~"succeeded|failed"}[10m])) > 0.05
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: "Only {{ $value | humanizePercentage }} of settled donations succeeded in the last 10 minutes"
+          description: "Donors are being turned away. Check provider calls by result and the circuit breaker on the dashboard."
+
+      # Payment tasks pile up in the outbox: the relay cannot publish to the
+      # queue (NATS down). Donations are still accepted, but no payment moves.
+      - alert: OutboxNotPublishing
+        expr: max(outbox_backlog{job="api"}) > 0
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $value }} payment tasks have waited in the outbox for over 2 minutes"
+          description: "The relay cannot publish to NATS. Donations are accepted, payments do not start."
+
+      # The queue is not draining: workers are down, too few, or blocked.
+      # A peak is fine (one worker clears 7,000 tasks in ~7 minutes); a queue
+      # that stays high for 15 minutes is not.
+      - alert: PaymentQueueNotDraining
+        expr: min_over_time(max(queue_pending_tasks{job="worker"})[15m:1m]) > 1000
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "Over 1000 payment tasks have waited for 15 minutes"
+          description: "Workers are not keeping up. Scale the worker or check why it is paused (circuit breaker)."
+
+      - alert: NoPaymentWorkers
+        expr: absent(up{job="worker"} == 1)
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "No payment worker is running"
+          description: "Donations are accepted but no payment is processed."
+
+      - alert: DonationAPIErrors
+        expr: |
+          sum(rate(http_requests_total{route="POST /donations", code=~"5.."}[5m]))
+            / sum(rate(http_requests_total{route="POST /donations"}[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of donation requests fail with 5xx"
+          description: "Usually the database. Clients retry with the same key, but donors wait or give up."
+
+      # Open or half-open in every minute for 10 minutes: the provider is
+      # down or failing, not a short blip.
+      - alert: PaymentProviderUnavailable
+        expr: max_over_time(circuit_breaker_state{job="worker"}[1m]) >= 1
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: "Circuit breaker on {{ $labels.instance }} has not closed for 10 minutes"
+          description: "The payment provider is failing. Donations wait as pending; check the provider's status page."
+
+      # A task used up all retries. Not lost: reconciliation picks the
+      # donation up later. But it means a long outage or a bug.
+      - alert: PaymentRetriesExhausted
+        expr: sum(increase(task_give_ups_total[15m])) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $value | humanize }} payment tasks ran out of retries in 15 minutes"
+          description: "Their donations stay pending until reconciliation settles them. Look for the cause in the worker log."
+
+      # Reconciliation is the safety net. If it settles a large share of
+      # donations, the main path (worker, webhooks) is losing something.
+      - alert: ReconciliationSettlingTooMuch
+        expr: |
+          sum(rate(donation_status_changes_total{source="reconciler", status=~"succeeded|failed"}[30m]))
+            / sum(rate(donation_status_changes_total{status=~"succeeded|failed"}[30m])) > 0.1
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Reconciliation settled {{ $value | humanizePercentage }} of donations in 30 minutes"
+          description: "Webhooks may not be arriving, or tasks are being lost before the worker."
