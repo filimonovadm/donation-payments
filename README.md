@@ -110,40 +110,38 @@ flowchart LR
 ```mermaid
 sequenceDiagram
     autonumber
-    participant D as Donor widget
-    participant A as donation-api
-    participant DB as Postgres
-    participant Q as JetStream
-    participant W as payment-worker
+    participant D as Donor's widget
+    participant A as Donation API
+    participant DB as Database
+    participant Q as Queue
+    participant W as Payment worker
     participant P as Payment provider
 
-    D->>A: POST /donations + Idempotency-Key
-    A->>DB: one transaction: donation (pending) + outbox row
-    A-->>D: 201, status pending (a repeat gets 200 and the same donation)
-    A->>Q: relay publishes the task, message ID = key
-    Note over Q,W: breaker open: no tasks taken, they wait here
-    Q->>W: deliver (at-least-once)
-    W->>P: charge with the same idempotency key
-    alt answer in time
-        P-->>W: succeeded / declined
-        W->>DB: succeeded / failed
-    else 5xx or no connection
-        W->>Q: retry later, backoff with jitter
-    else timeout: the money may be taken
-        W->>DB: unknown, no blind retry
-    end
-    P-)A: signed webhook, event_id (may come late or twice)
-    A->>DB: one transaction: store event + set status
-    Note over W,P: every minute: reconciliation asks the provider about unknown and<br/>stuck pending donations, then settles them or sends the task again
-    loop until the status is final
-        D->>A: GET /donations/{id}
-        A-->>D: pending or unknown: wait · succeeded: thank you · failed: declined by the bank
-    end
+    D->>A: donate 25 USD, with a unique request key
+    A->>DB: save the donation "in progress" and its payment task, together
+    A-->>D: accepted, status "in progress"
+    A->>Q: pass the payment task on
+    Q->>W: next task
+    W->>P: charge the card, with the same request key
+    P-->>W: paid, or declined by the bank
+    W->>DB: status "succeeded" or "failed"
+    D->>A: what is the status? (asks again until it is final)
+    A-->>D: succeeded: thank you · failed: declined by the bank
 ```
 
-`201` means the donation is accepted and stored, not paid: the answer carries `status: pending`, and the widget asks for the
-status until it is `succeeded` or `failed`. A bank decline is final and shown to the donor; nothing is retried. Accepting is
-fast (milliseconds); the result takes as long as the provider and the queue in front of it.
+The answer at step 3 means "accepted", not "paid": the payment happens behind the queue, and the widget learns the result at
+steps 9–10. A bank decline is final and shown to the donor.
+
+**When something goes wrong:**
+
+| What goes wrong | What the system does | What the donor sees |
+|---|---|---|
+| The widget sends step 1 again (lost answer, double click) | The same request key returns the same donation; nothing new is saved | the same donation, charged once |
+| The provider is unavailable at step 6 (error, no connection) | The worker tries again later, with growing pauses. After 5 failures in a row it stops taking tasks for 30 s (circuit breaker): they wait in the queue instead of failing | "in progress" a little longer |
+| No answer at step 7 in time: the card may or may not be charged | The status becomes "unknown" and the card is **not** charged again. The provider's notification (webhook) or the check below gives the result | "in progress", then the result |
+| The provider sends its notification (webhook), maybe late or twice | The API checks its signature, stores it once by event ID and sets the status; a second copy changes nothing | the result |
+| A task is lost or runs out of retries | Every minute a check (reconciliation) asks the provider about unknown and stuck donations, then sets the status or sends the task again | the result, later |
+| The worker and a webhook report at the same time | The status is checked and changed in one database step, so the first final answer wins | one result |
 
 Status changes follow fixed rules (`pending → succeeded | failed | unknown`, `unknown → succeeded | failed`) and are checked
 inside the `UPDATE` itself, so the worker, a webhook and reconciliation can race without overwriting a final status.
