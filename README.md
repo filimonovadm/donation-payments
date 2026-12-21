@@ -69,43 +69,16 @@ provider's page, after which the same asynchronous path applies.
 
 ## Architecture
 
-A request reaches the API through the node's port (`NodePort`, on `localhost:8080` in the sandbox) and the `api` Service,
-which balances over the ready API pods, one per zone: a pod that is not ready or is leaving its node gets no traffic.
-In a company a load balancer and an Ingress or Gateway API controller sit in front of the same Service
-([Deploying it](docs/deployment.md#in-a-company)). A global load balancer across regions is not built.
+What runs where in production. Only the application lives in Kubernetes: the API and the payment workers from this
+repository's Helm chart, one pod of each in every availability zone, so losing a zone costs a third of the capacity, not the
+service. Everything that keeps state (the database, the queue, the secret store, monitoring) is a managed service of the
+company outside the cluster. How a donation travels through these parts is shown in the next diagram.
 
-```mermaid
-flowchart LR
-    donor(["Donor<br/>widget on an NPO site"])
-    port["localhost:8080<br/>kind port mapping"]
+![Architecture: what runs in Kubernetes and what runs outside it](docs/images/architecture.png)
 
-    subgraph k8s ["Kubernetes cluster · 3 zones"]
-        np["NodePort 30080<br/>kube-proxy"]
-        svc["Service api<br/>ready pods only"]
-        api["donation-api × 3<br/>Idempotency-Key<br/>outbox relay<br/>webhooks: HMAC"]
-        worker["payment-worker × 3<br/>retries · breaker<br/>reconciliation"]
-    end
-
-    subgraph out ["Outside the cluster"]
-        db[("Postgres")]
-        q[["NATS JetStream"]]
-    end
-
-    psp["Payment provider<br/>mock with faults"]
-
-    donor --> port --> np --> svc --> api
-    api -->|donation + task| db
-    api -->|publish task| q
-    q -->|deliver| worker
-    worker -->|status| db
-    worker -->|charge| psp
-    psp -.->|signed webhooks| np
-
-    classDef done fill:#d3f9d8,stroke:#2b8a3e,color:#1b4332
-    classDef ext fill:#e7f5ff,stroke:#1971c2,color:#0b3d6b
-    class np,svc,api,worker,db,q done
-    class donor,psp,port ext
-```
+On one machine the same layout runs as a [sandbox](docs/deployment.md): a 3-node kind cluster with zone labels, a NodePort
+instead of the load balancer, and single containers instead of the managed services. The diagram's source is
+[`architecture.excalidraw`](docs/images/architecture.excalidraw) (open it at excalidraw.com).
 
 ### Life of one donation
 
