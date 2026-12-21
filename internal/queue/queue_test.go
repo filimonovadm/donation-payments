@@ -45,6 +45,15 @@ func streamMsgs(t *testing.T, p *Publisher) uint64 {
 	return info.State.Msgs
 }
 
+// A NATS outage longer than the default reconnect budget (~2 minutes)
+// must not close the connection for good.
+func TestConnect_ReconnectsForever(t *testing.T) {
+	p := testPublisher(t)
+	if got := p.nc.Opts.MaxReconnect; got != -1 {
+		t.Fatalf("MaxReconnect = %d, want -1 (no limit)", got)
+	}
+}
+
 // The relay may publish the same outbox row twice. The stream must keep one copy.
 func TestPublish_SameKeyStoredOnce(t *testing.T) {
 	p := testPublisher(t)

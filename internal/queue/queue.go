@@ -40,8 +40,13 @@ type Task struct {
 //
 // WorkQueuePolicy: a message is deleted from the stream once a worker
 // acks it, so the stream holds only tasks that are not processed yet.
+//
+// MaxReconnects(-1): keep reconnecting for as long as NATS is down. The
+// default gives up after 60 tries (about 2 minutes) and closes the
+// connection for good: the relay would then never publish again, and
+// donations would wait in the outbox until the API is restarted.
 func connect(ctx context.Context, url string, s Stream) (*nats.Conn, jetstream.JetStream, error) {
-	nc, err := nats.Connect(url)
+	nc, err := nats.Connect(url, nats.MaxReconnects(-1))
 	if err != nil {
 		return nil, nil, fmt.Errorf("connect: %w", err)
 	}
