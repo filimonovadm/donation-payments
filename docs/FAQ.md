@@ -155,9 +155,11 @@ queue and outbox backlog, provider outcomes, breaker state per worker, retries, 
 
 ### Who gets woken up, and when?
 
-Eight alert rules ship with the system, all about donations and payments: success rate, payments not starting, the queue not
-draining, no workers, API errors, the provider down, retries exhausted, reconciliation settling too much. Six of them page
-(money at risk now), two open a ticket. Thresholds ignore what is normal: a peak that drains, a quiet night with two donations,
+Nine alert rules ship with the system, all about donations and payments: success rate, payments not starting, the queue not
+draining, no workers, the API's error budget burning fast or slowly, the provider down, retries exhausted, reconciliation
+settling too much. Six of them page (money at risk now), three open a ticket. API errors are judged against an SLO
+(99.5% of requests over 30 days): the alerts fire on how fast its error budget is spent, so a three-minute blip does not page
+and a slow leak still opens a ticket. Thresholds ignore what is normal: a peak that drains, a quiet night with two donations,
 one worker of two restarting. Every rule has a unit test that it fires on its problem and stays quiet on the look-alike,
 run in CI. Each alert links to a [runbook](runbooks.md) with what to check and what to do.
 → [`alerts.yml`](../sandbox/infra/monitoring/alerts.yml), [`alerts_test.yml`](../sandbox/infra/monitoring/alerts_test.yml)

@@ -98,9 +98,16 @@ the queue and are processed when workers return.
 
 **Escalate:** if workers cannot be started in 15 minutes.
 
-## DonationAPIErrors
+## DonationErrorBudgetBurn
 
-**What:** over 5% of `POST /donations` fail with 5xx for 5 minutes.
+Two alerts share this runbook. The SLO: 99.5% of donation requests over 30 days are answered without 5xx, so the error
+budget is 0.5% of requests. The alerts fire on how fast that budget is being spent, not on a fixed error rate.
+
+**What:**
+- `DonationErrorBudgetBurnFast` (page): errors spend the budget at least 14.4 times faster than it allows over the last hour
+  (and the last 5 minutes), or 6 times faster over 6 hours (and 30 minutes). At 14.4 times the month's budget is gone in two days.
+- `DonationErrorBudgetBurnSlow` (ticket): over 0.5% of requests fail over 3 days (and 6 hours). Not an emergency, but the
+  budget will not last the month.
 
 **Donors see:** an error in the widget; the widget retries with the same key, so a retry is safe, but some donors give up.
 
@@ -109,11 +116,14 @@ the queue and are processed when workers return.
    Almost every 5xx here is the database.
 2. Readiness: `kubectl -n donations get pods -l app=api`. Pods that are not ready get no traffic.
 3. A release? `kubectl -n donations rollout history deploy/api`
+4. How much budget is left: the **Error budget left (30 days)** panel on the **Donations** dashboard.
 
 **Do:** restore the database; `rollout undo` if it started with a release. No data repair is needed: a request either
-committed the donation or did not, and the retry with the same key finishes the job.
+committed the donation or did not, and the retry with the same key finishes the job. For the slow burn, find the steady
+source of errors in the API log during working hours.
 
-**Escalate:** immediately if the database is down: donations are being turned away.
+**Escalate:** the fast burn immediately if the database is down: donations are being turned away. If the month's budget is
+spent, hold risky releases until it recovers; that is what the budget is for.
 
 ## PaymentProviderUnavailable
 

@@ -1,5 +1,35 @@
 # page: money at risk now; ticket: look today. Tests: alerts_test.yml.
 groups:
+  # Error ratio of donation requests per window, for the SLO alerts and the budget panel.
+  - name: slo
+    rules:
+      - record: slo:donation_requests_errors:ratio_rate5m
+        expr: |
+          sum(rate(http_requests_total{route="POST /donations", code=~"5.."}[5m]))
+            / sum(rate(http_requests_total{route="POST /donations"}[5m]))
+      - record: slo:donation_requests_errors:ratio_rate30m
+        expr: |
+          sum(rate(http_requests_total{route="POST /donations", code=~"5.."}[30m]))
+            / sum(rate(http_requests_total{route="POST /donations"}[30m]))
+      - record: slo:donation_requests_errors:ratio_rate1h
+        expr: |
+          sum(rate(http_requests_total{route="POST /donations", code=~"5.."}[1h]))
+            / sum(rate(http_requests_total{route="POST /donations"}[1h]))
+      - record: slo:donation_requests_errors:ratio_rate6h
+        expr: |
+          sum(rate(http_requests_total{route="POST /donations", code=~"5.."}[6h]))
+            / sum(rate(http_requests_total{route="POST /donations"}[6h]))
+      - record: slo:donation_requests_errors:ratio_rate3d
+        expr: |
+          sum(rate(http_requests_total{route="POST /donations", code=~"5.."}[3d]))
+            / sum(rate(http_requests_total{route="POST /donations"}[3d]))
+      - record: slo:donation_requests_errors:ratio_rate30d
+        expr: |
+          sum(rate(http_requests_total{route="POST /donations", code=~"5.."}[30d]))
+            / sum(rate(http_requests_total{route="POST /donations"}[30d]))
+      - record: slo:donation_requests_error_budget_remaining:ratio
+        expr: 1 - slo:donation_requests_errors:ratio_rate30d / 0.005
+
   - name: donations
     rules:
       # The traffic guard keeps a quiet night from paging anyone.
@@ -47,17 +77,36 @@ groups:
           description: "Donations are accepted but no payment is processed."
           runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#nopaymentworkers"
 
-      - alert: DonationAPIErrors
+      # SLO: 99.5% of donation requests over 30 days get an answer without 5xx; the budget is 0.5%.
+      # Burn rates from the Google SRE workbook: 14.4x spends 2% of the budget in an hour, 6x 5% in six hours.
+      - alert: DonationErrorBudgetBurnFast
         expr: |
-          sum(rate(http_requests_total{route="POST /donations", code=~"5.."}[5m]))
-            / sum(rate(http_requests_total{route="POST /donations"}[5m])) > 0.05
-        for: 5m
+          (
+            (slo:donation_requests_errors:ratio_rate1h > 14.4 * 0.005 and slo:donation_requests_errors:ratio_rate5m > 14.4 * 0.005)
+            or
+            (slo:donation_requests_errors:ratio_rate6h > 6 * 0.005 and slo:donation_requests_errors:ratio_rate30m > 6 * 0.005)
+          )
+          and sum(rate(http_requests_total{route="POST /donations"}[1h])) > 0.05
+        for: 2m
         labels:
           severity: page
         annotations:
-          summary: "{{ $value | humanizePercentage }} of donation requests fail with 5xx"
+          summary: "{{ $value | humanizePercentage }} of donation requests fail with 5xx: the 30-day error budget goes in days"
           description: "Usually the database. Clients retry with the same key, but donors wait or give up."
-          runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#donationapierrors"
+          runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#donationerrorbudgetburn"
+
+      # At 1x the budget lasts exactly 30 days: no emergency, but it will not last.
+      - alert: DonationErrorBudgetBurnSlow
+        expr: |
+          slo:donation_requests_errors:ratio_rate3d > 0.005
+          and slo:donation_requests_errors:ratio_rate6h > 0.005
+        for: 1h
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of donation requests fail with 5xx over 3 days, above the 0.5% budget"
+          description: "A small steady error rate that would spend the month's budget. Find its source in the API log."
+          runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#donationerrorbudgetburn"
 
       - alert: PaymentProviderUnavailable
         expr: max_over_time(circuit_breaker_state{job="worker"}[1m]) >= 1

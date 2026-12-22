@@ -140,8 +140,8 @@ tests:
         alertname: NoPaymentWorkers
         exp_alerts: []
 
-  # --- API --------------------------------------------------------------------
-  - name: 1 in 6 donation requests fails -> page
+  # --- API error budget (SLO 99.5% over 30 days) ----------------------------
+  - name: 1 in 6 donation requests fails -> fast burn, page
     interval: 1m
     input_series:
       - series: 'http_requests_total{route="POST /donations",code="201"}'
@@ -150,13 +150,77 @@ tests:
         values: '0+20x20'
     alert_rule_test:
       - eval_time: 12m
-        alertname: DonationAPIErrors
+        alertname: DonationErrorBudgetBurnFast
         exp_alerts:
           - exp_labels: {severity: page}
             exp_annotations:
-              summary: "16.67% of donation requests fail with 5xx"
+              summary: "16.67% of donation requests fail with 5xx: the 30-day error budget goes in days"
               description: "Usually the database. Clients retry with the same key, but donors wait or give up."
-              runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#donationapierrors"
+              runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#donationerrorbudgetburn"
+
+  - name: a 3-minute outage after six hours of normal traffic -> no page
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{route="POST /donations",code="201"}'
+        values: '0+100x360 36000 36000 36000 36000+100x30'
+      - series: 'http_requests_total{route="POST /donations",code="503"}'
+        values: '0x360 100 200 300 300x30'
+    alert_rule_test:
+      - eval_time: 363m
+        alertname: DonationErrorBudgetBurnFast
+        exp_alerts: []
+      - eval_time: 375m
+        alertname: DonationErrorBudgetBurnFast
+        exp_alerts: []
+
+  - name: half of a handful of night requests fail -> no page
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{route="POST /donations",code="201"}'
+        values: '0+0.5x90'
+      - series: 'http_requests_total{route="POST /donations",code="503"}'
+        values: '0+0.5x90'
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: DonationErrorBudgetBurnFast
+        exp_alerts: []
+
+  - name: 1% of requests fail for 3 days -> slow burn, ticket only
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{route="POST /donations",code="201"}'
+        values: '0+990x4400'
+      - series: 'http_requests_total{route="POST /donations",code="503"}'
+        values: '0+10x4400'
+    alert_rule_test:
+      - eval_time: 3d
+        alertname: DonationErrorBudgetBurnSlow
+        exp_alerts:
+          - exp_labels: {severity: ticket}
+            exp_annotations:
+              summary: "1% of donation requests fail with 5xx over 3 days, above the 0.5% budget"
+              description: "A small steady error rate that would spend the month's budget. Find its source in the API log."
+              runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#donationerrorbudgetburn"
+      - eval_time: 3d
+        alertname: DonationErrorBudgetBurnFast
+        exp_alerts: []
+
+  - name: 0.3% of requests fail -> within budget, no alert, 40% of it left
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{route="POST /donations",code="201"}'
+        values: '0+997x4400'
+      - series: 'http_requests_total{route="POST /donations",code="503"}'
+        values: '0+3x4400'
+    alert_rule_test:
+      - eval_time: 3d
+        alertname: DonationErrorBudgetBurnSlow
+        exp_alerts: []
+    promql_expr_test:
+      - expr: round(slo:donation_requests_error_budget_remaining:ratio, 0.01)
+        eval_time: 3d
+        exp_samples:
+          - value: 0.4
 
   # --- provider ---------------------------------------------------------------
   - name: breaker keeps reopening for 10 minutes -> page

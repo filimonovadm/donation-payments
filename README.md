@@ -93,7 +93,9 @@ What happens when a step fails: [How the payment path handles failures](docs/how
 Even with the mistakes above avoided, things break in production: the queue goes down, the provider stops answering, a
 deploy goes wrong. Monitoring here watches what a donor sees and what costs money, so the on-call engineer hears about it
 in minutes and knows what to do. Each status change records what settled the donation (the worker, a webhook or
-reconciliation), which is how a quietly failing path shows up.
+reconciliation), which is how a quietly failing path shows up. API errors are judged against an SLO, 99.5% of donation
+requests answered without 5xx over 30 days: the alerts fire on how fast that error budget is spent, so a short blip does
+not wake anyone and a slow leak still opens a ticket.
 
 | What breaks in production | The signal | Alert (opens its runbook) |
 |---|---|---|
@@ -102,6 +104,7 @@ reconciliation), which is how a quietly failing path shows up.
 | The provider is down | the circuit breaker has not closed for 10 min | [`PaymentProviderUnavailable`](docs/runbooks.md#paymentproviderunavailable), page |
 | Payments are stuck after a peak | over 1,000 tasks waiting for 15 min | [`PaymentQueueNotDraining`](docs/runbooks.md#paymentqueuenotdraining), page |
 | Donations stop going through | under 90% succeed for 10 min, with enough traffic to tell | [`DonationSuccessRateLow`](docs/runbooks.md#donationsuccessratelow), page |
+| Donation requests fail (usually the database) | 5xx spend the 30-day error budget of 0.5% 14.4× too fast | [`DonationErrorBudgetBurnFast`](docs/runbooks.md#donationerrorbudgetburn), page |
 | The normal path is losing payments | reconciliation settles over 10% of donations | [`ReconciliationSettlingTooMuch`](docs/runbooks.md#reconciliationsettlingtoomuch), ticket |
 
 The rules are in [`alerts.yml`](sandbox/infra/monitoring/alerts.yml); CI tests each one with `promtool` (it fires on its

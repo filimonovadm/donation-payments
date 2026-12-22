@@ -19,7 +19,7 @@ each one: the worker, a webhook or reconciliation. Grafana comes up with three d
 |---|---|---|
 | A donation is accepted quickly | 95% of requests under 300 ms | `http_request_duration_seconds`; k6 fails the run above it |
 | The donor learns the result soon | 95% within seconds at normal traffic; during a 20× peak, as long as the queue takes to drain (~1 min with 3 workers) | time from acceptance to `succeeded`/`failed` in the database (business dashboard) |
-| A donation is accepted | under 1% of requests fail | `http_requests_total` by code; k6 threshold |
+| A donation is accepted | 99.5% of requests over 30 days without 5xx; the other 0.5% is the error budget | `http_requests_total` by code; burn-rate alerts; budget panel on the Donations dashboard; k6 threshold |
 | A charged donation is never lost or charged twice | 0, always | chaos check against the provider's records, in CI weekly |
 | Every donation gets a final answer | nothing in progress for long | `queue_pending_tasks`, `outbox_backlog`, reconciliation |
 
@@ -31,7 +31,8 @@ each one: the worker, a webhook or reconciliation. Grafana comes up with three d
 | `OutboxNotPublishing` | donations are accepted but payments do not start (queue down) | page |
 | `PaymentQueueNotDraining` | over 1,000 payments have waited for 15 minutes; a peak that clears does not count | page |
 | `NoPaymentWorkers` | nothing is processing payments | page |
-| `DonationAPIErrors` | over 5% of donation requests fail | page |
+| `DonationErrorBudgetBurnFast` | donation requests fail fast enough to spend the month's error budget in days | page |
+| `DonationErrorBudgetBurnSlow` | a small steady error rate that would spend the month's budget | ticket |
 | `PaymentProviderUnavailable` | the provider has been down for 10 minutes | page |
 | `PaymentRetriesExhausted` | a payment ran out of retries; reconciliation will settle it | ticket |
 | `ReconciliationSettlingTooMuch` | the safety net settles over 10% of donations: something goes missing | ticket |
