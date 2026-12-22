@@ -7,13 +7,13 @@
     "from": "now-1h",
     "to": "now"
   },
-  "description": "What a fundraising team cares about: how many donations came in, how many payments went through, how long donors waited, and whether anything is still being processed. Totals are for the selected time range.",
+  "description": "A donor's journey: how many people pressed the donate button, how their payments ended, and how long they waited. Totals are for the selected time range.",
   "panels": [
     {
       "id": 1,
       "type": "stat",
-      "title": "Donations received",
-      "description": "New donations created in the selected range, counted in the database (each donation once, however many times the donor's browser retried).",
+      "title": "Pressed \"Donate\"",
+      "description": "People who pressed the donate button and whose donation was saved. A repeated press with the same request counts once.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "postgres"
@@ -21,32 +21,8 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 4,
+        "w": 5,
         "h": 5
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value",
-        "justifyMode": "center"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "decimals": 0,
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          }
-        },
-        "overrides": []
       },
       "targets": [
         {
@@ -55,27 +31,22 @@
             "type": "grafana-postgresql-datasource",
             "uid": "postgres"
           },
+          "rawSql": "SELECT count(*) AS value FROM donations WHERE $__timeFilter(created_at)",
           "format": "table",
-          "rawQuery": true,
-          "editorMode": "code",
-          "rawSql": "SELECT count(*) AS value FROM donations WHERE $__timeFilter(created_at)"
+          "editorMode": "code"
         }
-      ]
-    },
-    {
-      "id": 2,
-      "type": "stat",
-      "title": "Payments succeeded",
-      "description": "Donations whose payment went through. Counted as of the end of the selected range.",
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "postgres"
-      },
-      "gridPos": {
-        "x": 4,
-        "y": 0,
-        "w": 4,
-        "h": 5
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
       },
       "options": {
         "reduceOptions": {
@@ -88,12 +59,42 @@
         "colorMode": "value",
         "graphMode": "none",
         "textMode": "value",
-        "justifyMode": "center"
+        "justifyMode": "center",
+        "wideLayout": true
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Paid",
+      "description": "Payments that went through.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
       },
+      "gridPos": {
+        "x": 5,
+        "y": 0,
+        "w": 5,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "rawSql": "SELECT count(*) AS value FROM donations WHERE $__timeFilter(created_at) AND status = 'succeeded' AND status_changed_at <= $__timeTo()",
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
       "fieldConfig": {
         "defaults": {
           "unit": "none",
           "decimals": 0,
+          "noValue": "0",
           "color": {
             "mode": "fixed",
             "fixedColor": "green"
@@ -101,87 +102,59 @@
         },
         "overrides": []
       },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "postgres"
-          },
-          "format": "table",
-          "rawQuery": true,
-          "editorMode": "code",
-          "rawSql": "SELECT count(*) AS value FROM donations WHERE $__timeFilter(created_at) AND status = 'succeeded' AND status_changed_at <= $__timeTo()"
-        }
-      ]
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "wideLayout": true
+      }
     },
     {
       "id": 3,
       "type": "stat",
       "title": "Declined by the bank",
-      "description": "Payments the card issuer or provider refused. Not a system failure. Counted as of the end of the selected range.",
+      "description": "The donor's bank said no; the widget asks for another card.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "postgres"
       },
       "gridPos": {
-        "x": 8,
+        "x": 10,
         "y": 0,
-        "w": 4,
+        "w": 5,
         "h": 5
       },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value",
-        "justifyMode": "center"
-      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "rawSql": "SELECT count(*) AS value FROM donations WHERE $__timeFilter(created_at) AND status = 'failed' AND status_changed_at <= $__timeTo()",
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
       "fieldConfig": {
         "defaults": {
           "unit": "none",
           "decimals": 0,
+          "noValue": "0",
           "color": {
             "mode": "fixed",
-            "fixedColor": "#8e8e8e"
+            "fixedColor": "yellow"
           }
         },
         "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "postgres"
-          },
-          "format": "table",
-          "rawQuery": true,
-          "editorMode": "code",
-          "rawSql": "SELECT count(*) AS value FROM donations WHERE $__timeFilter(created_at) AND status = 'failed' AND status_changed_at <= $__timeTo()"
-        }
-      ]
-    },
-    {
-      "id": 9,
-      "type": "stat",
-      "title": "Still in progress",
-      "description": "Donations from the selected range whose payment result is not final yet. Zero means every donation was settled: nothing lost. Counted as of the end of the selected range.",
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "postgres"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 0,
-        "w": 4,
-        "h": 5
       },
       "options": {
         "reduceOptions": {
@@ -194,148 +167,24 @@
         "colorMode": "value",
         "graphMode": "none",
         "textMode": "value",
-        "justifyMode": "center"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "decimals": 0,
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "orange",
-                "value": 1
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "postgres"
-          },
-          "format": "table",
-          "rawQuery": true,
-          "editorMode": "code",
-          "rawSql": "SELECT count(*) AS value FROM donations WHERE $__timeFilter(created_at) AND (status IN ('pending','unknown') OR status_changed_at > $__timeTo())"
-        }
-      ]
+        "justifyMode": "center",
+        "wideLayout": true
+      }
     },
     {
       "id": 4,
       "type": "stat",
-      "title": "Accepted in",
-      "description": "95% of donations were accepted (HTTP 201) faster than this. The payment itself completes later: see Payment result in.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 16,
-        "y": 0,
-        "w": 4,
-        "h": 5
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value",
-        "justifyMode": "center"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "decimals": 1,
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "purple"
-          }
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (increase(http_request_duration_seconds_bucket{route=\"POST /donations\"}[$__range])))",
-          "legendFormat": "Accepted in, 95% of donors",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "instant": true,
-          "range": false
-        }
-      ]
-    },
-    {
-      "id": 10,
-      "type": "stat",
-      "title": "Payment result in",
-      "description": "95% of donations got their final answer (succeeded or declined) this long after they were accepted. The donor's widget shows the result then.",
+      "title": "Still in progress",
+      "description": "Accepted, the payment result is not in yet. Goes back to 0 once a peak or a failure is over.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "postgres"
       },
       "gridPos": {
-        "x": 20,
+        "x": 15,
         "y": 0,
         "w": 4,
         "h": 5
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value",
-        "justifyMode": "center"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "decimals": 1,
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "orange",
-                "value": 60
-              }
-            ]
-          }
-        },
-        "overrides": []
       },
       "targets": [
         {
@@ -344,160 +193,52 @@
             "type": "grafana-postgresql-datasource",
             "uid": "postgres"
           },
+          "rawSql": "SELECT count(*) AS value FROM donations WHERE $__timeFilter(created_at) AND (status IN ('pending','unknown') OR status_changed_at > $__timeTo())",
           "format": "table",
-          "rawQuery": true,
-          "editorMode": "code",
-          "rawSql": "SELECT percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM status_changed_at - created_at)) AS value FROM donations WHERE $__timeFilter(created_at) AND status IN ('succeeded','failed') AND status_changed_at <= $__timeTo()"
+          "editorMode": "code"
         }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "wideLayout": true
+      }
     },
     {
       "id": 5,
-      "type": "timeseries",
-      "title": "Donations per second",
-      "description": "Donations accepted per second. Orange: temporary errors the donation widget retries automatically with the same key, so the donor is never charged twice.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 5,
-        "w": 12,
-        "h": 8
-      },
-      "interval": "5s",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "lineWidth": 3,
-            "fillOpacity": 15,
-            "showPoints": "never",
-            "spanNulls": true,
-            "axisLabel": "donations per second"
-          },
-          "unit": "short",
-          "min": 0
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "accepted"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "blue"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "temporary error, retried automatically"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "orange"
-                }
-              }
-            ]
-          }
-        ]
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum(rate(http_requests_total{route=\"POST /donations\",code=~\"2..\"}[30s]))",
-          "legendFormat": "accepted",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          }
-        },
-        {
-          "refId": "B",
-          "expr": "sum(rate(http_requests_total{route=\"POST /donations\",code=~\"5..\"}[30s]))",
-          "legendFormat": "temporary error, retried automatically",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          }
-        }
-      ]
-    },
-    {
-      "id": 11,
-      "type": "timeseries",
-      "title": "Time to the payment result",
-      "description": "How long after acceptance donors got the final answer, 95% of donations accepted in each 10 seconds. Grows when payments queue up during a peak.",
+      "type": "stat",
+      "title": "Result within",
+      "description": "95% of donors had the payment result within this time after pressing the button.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "postgres"
       },
       "gridPos": {
-        "x": 12,
-        "y": 5,
-        "w": 12,
-        "h": 8
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "lineWidth": 3,
-            "fillOpacity": 15,
-            "showPoints": "never",
-            "spanNulls": true,
-            "axisLabel": "seconds"
-          },
-          "unit": "s",
-          "min": 0,
-          "decimals": 1
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "payment result, 95% of donors"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "purple"
-                }
-              }
-            ]
-          }
-        ]
+        "x": 19,
+        "y": 0,
+        "w": 5,
+        "h": 5
       },
       "targets": [
         {
@@ -506,136 +247,52 @@
             "type": "grafana-postgresql-datasource",
             "uid": "postgres"
           },
-          "format": "time_series",
-          "rawQuery": true,
-          "editorMode": "code",
-          "rawSql": "SELECT $__timeGroupAlias(created_at, '10s'), percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM status_changed_at - created_at)) AS \"payment result, 95% of donors\" FROM donations WHERE $__timeFilter(created_at) AND status IN ('succeeded','failed') AND status_changed_at <= $__timeTo() GROUP BY 1 ORDER BY 1"
+          "rawSql": "SELECT percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM status_changed_at - created_at)) AS value FROM donations WHERE $__timeFilter(created_at) AND status IN ('succeeded','failed') AND status_changed_at <= $__timeTo()",
+          "format": "table",
+          "editorMode": "code"
         }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 1,
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "wideLayout": true
+      }
     },
     {
       "id": 6,
       "type": "timeseries",
-      "title": "Time to accept a donation",
-      "description": "Time until the API answers 201 (accepted, payment pending), for 95% of donors.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 21,
-        "w": 24,
-        "h": 6
-      },
-      "interval": "5s",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "lineWidth": 3,
-            "fillOpacity": 15,
-            "showPoints": "never",
-            "spanNulls": true
-          },
-          "unit": "s",
-          "min": 0
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "accepted, 95% of donors"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "purple"
-                }
-              }
-            ]
-          }
-        ]
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{route=\"POST /donations\"}[30s])))",
-          "legendFormat": "accepted, 95% of donors",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          }
-        }
-      ]
-    },
-    {
-      "id": 7,
-      "type": "timeseries",
-      "title": "Payments in progress",
-      "description": "Donations accepted but without a final payment result yet, at each moment (from the database, like the counter above). Grows during a peak or an outage, then returns to zero.",
+      "title": "Who pressed \"Donate\", and how it ended",
+      "description": "Each bar is the donors who pressed the button in that interval, coloured by what happened to their payment.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "postgres"
       },
       "gridPos": {
         "x": 0,
-        "y": 13,
-        "w": 12,
-        "h": 8
-      },
-      "interval": "5s",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "lineWidth": 3,
-            "fillOpacity": 15,
-            "showPoints": "never",
-            "spanNulls": true,
-            "axisLabel": "payments"
-          },
-          "unit": "none",
-          "min": 0,
-          "decimals": 0
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "payments in progress"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "orange"
-                }
-              }
-            ]
-          }
-        ]
+        "y": 5,
+        "w": 24,
+        "h": 10
       },
       "targets": [
         {
@@ -644,56 +301,38 @@
             "type": "grafana-postgresql-datasource",
             "uid": "postgres"
           },
+          "rawSql": "SELECT $__timeGroupAlias(created_at, $__interval),\n  count(*) FILTER (WHERE status = 'succeeded' AND status_changed_at <= $__timeTo()) AS \"paid\",\n  count(*) FILTER (WHERE status = 'failed' AND status_changed_at <= $__timeTo()) AS \"declined by the bank\",\n  count(*) FILTER (WHERE status IN ('pending','unknown') OR status_changed_at > $__timeTo()) AS \"still in progress\"\nFROM donations WHERE $__timeFilter(created_at) GROUP BY 1 ORDER BY 1",
           "format": "time_series",
-          "rawQuery": true,
-          "editorMode": "code",
-          "rawSql": "SELECT t AS time, (SELECT count(*) FROM donations d WHERE d.created_at BETWEEN $__timeFrom() AND t AND (d.status IN ('pending','unknown') OR d.status_changed_at > t)) AS \"payments in progress\" FROM generate_series($__timeFrom(), $__timeTo(), greatest('$__interval'::interval, '5 seconds')) t ORDER BY 1"
+          "editorMode": "code"
         }
-      ]
-    },
-    {
-      "id": 8,
-      "type": "timeseries",
-      "title": "Payments completed per second",
-      "description": "Payments that went through (succeeded) or were refused by the bank (declined).",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 13,
-        "w": 12,
-        "h": 8
-      },
-      "interval": "5s",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      },
+      ],
+      "maxDataPoints": 60,
       "fieldConfig": {
         "defaults": {
-          "custom": {
-            "lineWidth": 3,
-            "fillOpacity": 15,
-            "showPoints": "never",
-            "spanNulls": true,
-            "axisLabel": "payments per second"
+          "unit": "none",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
           },
-          "unit": "short",
-          "min": 0
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 85,
+            "showPoints": "never",
+            "lineInterpolation": "linear",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
         },
         "overrides": [
           {
             "matcher": {
               "id": "byName",
-              "options": "succeeded"
+              "options": "paid"
             },
             "properties": [
               {
@@ -715,33 +354,501 @@
                 "id": "color",
                 "value": {
                   "mode": "fixed",
-                  "fixedColor": "#8e8e8e"
+                  "fixedColor": "yellow"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "still in progress"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
                 }
               }
             ]
           }
         ]
       },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "10s"
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Were presses accepted?",
+      "description": "Every press of the button by the answer it got. Red: an error while the database was unavailable; the widget repeats the press with the same request until it is accepted.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 15,
+        "w": 12,
+        "h": 8
+      },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(donation_status_changes_total{status=\"succeeded\"}[30s]))",
-          "legendFormat": "succeeded",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
-          }
+          },
+          "expr": "(sum(rate(http_requests_total{route=\"POST /donations\",code=~\"2..\"}[$__rate_interval])) * 60) or vector(0)",
+          "legendFormat": "accepted"
         },
         {
           "refId": "B",
-          "expr": "sum(rate(donation_status_changes_total{status=\"failed\"}[30s]))",
-          "legendFormat": "declined by the bank",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
-          }
+          },
+          "expr": "(sum(rate(http_requests_total{route=\"POST /donations\",code=~\"5..\"}[$__rate_interval])) * 60) or vector(0)",
+          "legendFormat": "error, the widget retried"
         }
-      ]
+      ],
+      "maxDataPoints": 60,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "lineInterpolation": "smooth",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "axisLabel": "per minute"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "accepted"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "error, the widget retried"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "How long donors waited for the result",
+      "description": "Time from pressing the button to the payment result, for donors who pressed in that interval.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 15,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "rawSql": "SELECT $__timeGroupAlias(created_at, $__interval, 0),\n  percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM status_changed_at - created_at)) AS \"half of donors\",\n  percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM status_changed_at - created_at)) AS \"95% of donors\"\nFROM donations WHERE $__timeFilter(created_at) AND status IN ('succeeded','failed') AND status_changed_at <= $__timeTo() GROUP BY 1 ORDER BY 1",
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "maxDataPoints": 60,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "lineInterpolation": "smooth",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "pointSize": 6
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "half of donors"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "95% of donors"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "10s"
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "How each payment was confirmed",
+      "description": "Usually the provider answers our call. When that answer is lost, the provider's notification or our follow-up check confirms the payment, so none stays unknown.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 23,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(rate(donation_status_changes_total{status=~\"succeeded|failed\",source=\"worker\"}[$__rate_interval])) * 60) or vector(0)",
+          "legendFormat": "provider answered"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(rate(donation_status_changes_total{status=~\"succeeded|failed\",source=\"webhook\"}[$__rate_interval])) * 60) or vector(0)",
+          "legendFormat": "provider's notification"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(rate(donation_status_changes_total{status=~\"succeeded|failed\",source=\"reconciler\"}[$__rate_interval])) * 60) or vector(0)",
+          "legendFormat": "follow-up check"
+        }
+      ],
+      "maxDataPoints": 60,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "lineInterpolation": "smooth",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "axisLabel": "per minute"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "provider answered"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "provider's notification"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "follow-up check"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "What the payment provider did",
+      "description": "Our calls to the payment provider. Errors and lost answers are the provider's trouble: none of them loses a donation or charges it twice.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 23,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(rate(provider_calls_total{result=\"succeeded\"}[$__rate_interval])) * 60) or vector(0)",
+          "legendFormat": "charged"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(rate(provider_calls_total{result=\"declined\"}[$__rate_interval])) * 60) or vector(0)",
+          "legendFormat": "declined by the bank"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(rate(provider_calls_total{result=\"timeout\"}[$__rate_interval])) * 60) or vector(0)",
+          "legendFormat": "answer lost"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(rate(provider_calls_total{result=\"error\"}[$__rate_interval])) * 60) or vector(0)",
+          "legendFormat": "provider error"
+        }
+      ],
+      "maxDataPoints": 60,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "lineInterpolation": "smooth",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "axisLabel": "per minute"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "charged"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "declined by the bank"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "yellow"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "answer lost"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "provider error"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
     }
   ]
 }

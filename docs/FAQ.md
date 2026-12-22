@@ -150,8 +150,8 @@ Rolling updates start a new pod before stopping an old one (`maxUnavailable: 0`)
 ### How do I know it is healthy in production?
 
 The main indicator is **the share of donations that succeed**, not CPU or HTTP 200s: an API can answer `201` to everything while
-payments hang. Prometheus metrics and a Grafana dashboard ship with the system: request rate and latency per route, 5xx share,
-queue and outbox backlog, provider outcomes, breaker state per worker, retries, and **who settled each donation**
+payments hang. Prometheus metrics and two Grafana dashboards ship with the system, one for the fundraising team and one for
+the engineer on call. The engineer's shows request rate and latency per route, 5xx share, queue and outbox backlog, provider outcomes, breaker state per worker, retries, and **who settled each donation**
 (worker, webhook or reconciliation: a growing share of reconciliation means the main path is losing something).
 → [`metrics.go`](../internal/metrics/metrics.go), [`sandbox/infra/monitoring`](../sandbox/infra/monitoring)
 

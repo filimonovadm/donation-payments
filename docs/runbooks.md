@@ -24,8 +24,7 @@ docker exec donations-postgres psql -U donation -d donation -c \
 kubectl -n donations logs deploy/worker --since=15m | grep -E '"level":"(WARN|ERROR)"'
 ```
 
-Dashboards: **Donations: business view** (what donors and the NPO see), **Chaos run** (accepted, waiting, who settles,
-what the provider did), **Donations** (everything).
+Dashboards: **Donations: business view** (what donors and the NPO see), **Donations: on-call engineer** (everything an engineer needs).
 
 ---
 
@@ -36,8 +35,8 @@ what the provider did), **Donations** (everything).
 **Donors see:** their payment declined or failed.
 
 **Check:**
-1. "What did the provider do" on the Chaos run dashboard. Many `card declined`: the provider or the bank declines; many
-   `provider error` or `answer lost`: the provider is failing (see [PaymentProviderUnavailable](#paymentproviderunavailable)).
+1. "What the provider answers" on the **Donations: on-call engineer** dashboard. Many `declined`: the provider or the bank declines; many
+   `error` or `timeout`: the provider is failing (see [PaymentProviderUnavailable](#paymentproviderunavailable)).
 2. Did a release just go out? `kubectl -n donations rollout history deploy/worker`
 3. A single campaign or currency? `SELECT campaign_id, currency, status, count(*) FROM donations WHERE created_at > now() - interval '30 minutes' GROUP BY 1,2,3`
 
@@ -56,7 +55,7 @@ what the provider did), **Donations** (everything).
 **Check:**
 1. Is NATS up? `docker ps -f name=donations-nats`, `docker logs donations-nats --tail=50`
 2. Relay errors: `kubectl -n donations logs deploy/api --since=10m | grep "outbox relay pass failed"`
-3. Is the backlog growing? `outbox_backlog` on the Donations dashboard.
+3. Is the backlog growing? "Work waiting" on the **Donations: on-call engineer** dashboard.
 
 **Do:**
 - Bring NATS back (restart it, free its disk if full). The API reconnects on its own, however long the outage, and
@@ -75,7 +74,7 @@ what the provider did), **Donations** (everything).
 1. Are workers taking tasks? `kubectl -n donations logs deploy/worker --since=10m | grep -E "paused|resumed|breaker"`.
    Paused means the circuit breaker is open: the provider is the problem (see below).
 2. How many workers? `kubectl -n donations get deploy worker`
-3. "Payments completed per second" on the business view: is it flat or zero?
+3. "Who pressed \"Donate\", and how it ended" on the business view: is the blue "still in progress" growing?
 
 **Do:**
 - Not paused, just slow: scale out, `kubectl -n donations scale deploy/worker --replicas=6`. One worker settles ~18 payments/s,
@@ -117,7 +116,7 @@ budget is 0.5% of requests. The alerts fire on how fast that budget is being spe
 2. Pods: `kubectl -n donations get pods -l app=api`. Readiness does not follow the database, so pods stay ready and answer
    `503` during its outage; pods that are not ready are shutting down or failing to start.
 3. A release? `kubectl -n donations rollout history deploy/api`
-4. How much budget is left: the **Error budget left (30 days)** panel on the **Donations** dashboard.
+4. How much budget is left: the **Errors over 30 days** panel (the SLO allows 0.5%) on the **Donations: on-call engineer** dashboard.
 
 **Do:** restore the database; `rollout undo` if it started with a release. No data repair is needed: a request either
 committed the donation or did not, and the retry with the same key finishes the job. For the slow burn, find the steady
@@ -187,8 +186,8 @@ Find out why the task kept failing: a long outage explains it; a single key fail
 **Donors see:** nothing wrong, but their confirmation arrives minutes late.
 
 **Check:**
-1. Webhooks arriving? `webhook_events_total` by result on the Donations dashboard; many `rejected` (bad signature): the webhook secret
+1. Webhooks arriving? In Prometheus, `sum by (result) (rate(webhook_events_total[5m]))`; many `rejected` (bad signature): the webhook secret
    was rotated on one side only.
-2. Many `unknown`? The provider is slow and answers are lost; see "answer lost" on the Chaos run dashboard.
+2. Many `unknown`? The provider is slow and answers are lost; see "answer lost" in "What the provider answers" on the **Donations: on-call engineer** dashboard.
 
 **Do:** fix webhook delivery (endpoint reachable, secrets match). The donations themselves are fine: reconciliation settled them.

@@ -5,13 +5,12 @@ evening loses money and trust. So monitoring is about donations and payments, no
 
 An agent in the cluster scrapes the API and the workers and sends the metrics to the central Prometheus outside it.
 The SLI is the share of donations that succeeded (`donation_status_changes_total{status, source}`); `source` shows what settled
-each one: the worker, a webhook or reconciliation. Grafana comes up with three dashboards:
+each one: the worker, a webhook or reconciliation. Grafana comes up with two dashboards:
 
 | Dashboard | For | Shows |
 |---|---|---|
-| **Donations: business view** (home) | a fundraising or product team | donations received, succeeded, declined, still in progress (exact counts from the database); time to accept and time to the payment result |
-| **Chaos run** | anyone watching a failure | are donations accepted, how much work waits, who settles donations, what the provider did |
-| **Donations** | engineers on call | queue lag, outbox, provider calls and latency, circuit breakers, API errors and p95 by route, retries, webhooks |
+| **Donations: business view** (home) | a fundraising or product team | five numbers (pressed "Donate", paid, declined, still in progress, time to the result; exact counts from the database), who pressed "Donate" over time and how each payment ended, whether presses were accepted, how long donors waited, how each payment was confirmed, what the payment provider did |
+| **Donations: on-call engineer** | engineers on call | a strip with the signal of each alert against its threshold, green or red; below, the charts behind those alerts with each threshold drawn as a dashed line: success rate, work waiting, error budget and burn rate, provider answers, what settled donations, time to accept a donation against the 300 ms SLO, disagreements with the provider |
 
 **What the service promises:**
 
@@ -19,7 +18,7 @@ each one: the worker, a webhook or reconciliation. Grafana comes up with three d
 |---|---|---|
 | A donation is accepted quickly | 95% of requests under 300 ms | `http_request_duration_seconds`; k6 fails the run above it |
 | The donor learns the result soon | 95% within seconds at normal traffic; during a 20× peak, as long as the queue takes to drain (~1 min with 3 workers) | time from acceptance to `succeeded`/`failed` in the database (business dashboard) |
-| A donation is accepted | 99.5% of requests over 30 days without 5xx; the other 0.5% is the error budget | `http_requests_total` by code; burn-rate alerts; budget panel on the Donations dashboard; k6 threshold |
+| A donation is accepted | 99.5% of requests over 30 days without 5xx; the other 0.5% is the error budget | `http_requests_total` by code; burn-rate alerts; budget panel on the **Donations: on-call engineer** dashboard; k6 threshold |
 | A charged donation is never lost or charged twice | 0, always | chaos check against the provider's records, in CI weekly |
 | Every donation gets a final answer | nothing in progress for long | `queue_pending_tasks`, `outbox_backlog`, reconciliation |
 
@@ -57,7 +56,7 @@ stay invisible. Every five minutes the worker also reads the provider's report o
 - **charged, not shown as paid**: the provider charged a donation that we show as `failed`, do not have, or have left open
   for over 30 minutes.
 
-The counts are the `provider_mismatches{kind}` gauge, shown on the **Donations** dashboard, and `ProviderRecordsMismatch`
+The counts are the `provider_mismatches{kind}` gauge, shown on the **Donations: on-call engineer** dashboard, and `ProviderRecordsMismatch`
 pages when either stays above zero.
 → [`audit.go`](../internal/payment/audit.go)
 

@@ -127,7 +127,7 @@ through External Secrets, managed services outside the cluster, and CI that test
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/filimonovadm/donation-payments)
 
 1. Open the codespace and wait about 10 minutes: it brings up the cluster and the services next to it, then opens Grafana.
-2. In Grafana open the **Chaos run** dashboard.
+2. Grafana opens on the **business view**: who pressed "Donate" and how each payment ended.
 3. In the terminal run `python3 sandbox/checks/chaos.py -n 300`.
 4. Watch donations survive a lost provider, stopped workers and a database outage; the script ends with its 7 checks.
 
