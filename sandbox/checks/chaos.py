@@ -50,6 +50,7 @@ WORKER_CHAOS = {
     "PENDING_AFTER": "3m",
 }
 WORKERS = 4         # during the run
+VERDICT = []  # set by main, printed after the cleanup
 NORMAL_WORKERS = 3  # the chart's default, put back at the end
 
 KUBECTL = ["kubectl", "--context", "kind-donations", "-n", "donations"]
@@ -269,7 +270,15 @@ def main():
             print(("PASS " if ok else "FAIL ") + name)
         if succeeded_unpaid or paid_but_failed:
             print("examples:", (succeeded_unpaid + paid_but_failed)[:5])
-        return 0 if all(ok for _, ok in checks) else 1
+        failed = [name for name, ok in checks if not ok]
+        if failed:
+            VERDICT.append(f"❌ {len(failed)} of {len(checks)} checks failed: {'; '.join(failed)}.")
+            return 1
+        VERDICT.append(
+            f"✅ All {len(checks)} checks passed: {len(ours)} donations, none charged twice, none lost; "
+            f"{statuses.get('succeeded', 0)} paid, {statuses.get('failed', 0)} declined by the bank.\n"
+            "   See it on the business view in Grafana.")
+        return 0
     finally:
         log(f"back to normal settings, {NORMAL_WORKERS} workers")
         compose(["start", "postgres"], env=normal_env)
@@ -279,4 +288,8 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    code = main()
+    # Last line on purpose: the verdict a viewer looks for.
+    print()
+    print(VERDICT[0] if VERDICT else "❌ The run did not finish; see the output above.")
+    sys.exit(code)
