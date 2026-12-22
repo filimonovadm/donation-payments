@@ -95,16 +95,18 @@ deploy goes wrong. Monitoring here watches what a donor sees and what costs mone
 in minutes and knows what to do. Each status change records what settled the donation (the worker, a webhook or
 reconciliation), which is how a quietly failing path shows up.
 
-| What breaks in production | The signal | Alert |
+| What breaks in production | The signal | Alert (opens its runbook) |
 |---|---|---|
-| The queue is down: donations are accepted, payments do not start | tasks wait in the outbox | `OutboxNotPublishing`, page after 2 min |
-| All payment workers are gone | no worker answers the metrics scrape | `NoPaymentWorkers`, page after 2 min |
-| The provider is down | the circuit breaker has not closed for 10 min | `PaymentProviderUnavailable`, page |
-| Payments are stuck after a peak | over 1,000 tasks waiting for 15 min | `PaymentQueueNotDraining`, page |
-| Donations stop going through | under 90% succeed for 10 min, with enough traffic to tell | `DonationSuccessRateLow`, page |
-| The normal path is losing payments | reconciliation settles over 10% of donations | `ReconciliationSettlingTooMuch`, ticket |
+| The queue is down: donations are accepted, payments do not start | tasks wait in the outbox | [`OutboxNotPublishing`](docs/runbooks.md#outboxnotpublishing), page, fires after 2 min |
+| All payment workers are gone | no worker answers the metrics scrape | [`NoPaymentWorkers`](docs/runbooks.md#nopaymentworkers), page, fires after 2 min |
+| The provider is down | the circuit breaker has not closed for 10 min | [`PaymentProviderUnavailable`](docs/runbooks.md#paymentproviderunavailable), page |
+| Payments are stuck after a peak | over 1,000 tasks waiting for 15 min | [`PaymentQueueNotDraining`](docs/runbooks.md#paymentqueuenotdraining), page |
+| Donations stop going through | under 90% succeed for 10 min, with enough traffic to tell | [`DonationSuccessRateLow`](docs/runbooks.md#donationsuccessratelow), page |
+| The normal path is losing payments | reconciliation settles over 10% of donations | [`ReconciliationSettlingTooMuch`](docs/runbooks.md#reconciliationsettlingtoomuch), ticket |
 
-Every alert has unit tests (it fires on its problem and stays quiet on a peak that drains) and a [runbook](docs/runbooks.md).
+The rules are in [`alerts.yml`](sandbox/infra/monitoring/alerts.yml); CI tests each one with `promtool` (it fires on its
+problem and stays quiet on a peak that drains). `page` and `ticket` are labels for routing: here alerts fire in Prometheus,
+and sending a page to a phone or a ticket to a tracker is Alertmanager's job in the company's setup.
 Stopping the queue for four minutes fired `OutboxNotPublishing` in two and found two real bugs, now fixed; they and four
 other problems the checks found are written up as [postmortems](docs/postmortems.md). Dashboards, SLOs and all alerts:
 [Operations](docs/operations.md).
