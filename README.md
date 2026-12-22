@@ -90,8 +90,8 @@ What happens when a step fails: [How the payment path handles failures](docs/how
 
 ## Operations: knowing before donors do
 
-Even with the mistakes above avoided, things break in production: the queue goes down, the provider stops answering, a
-deploy goes wrong. Monitoring here watches what a donor sees and what costs money, so the on-call engineer hears about it
+This is the SRE side of the work. Even with the mistakes above avoided, things break in production: the queue goes down,
+the provider stops answering, a deploy goes wrong. Monitoring here watches what a donor sees and what costs money, so the on-call engineer hears about it
 in minutes and knows what to do. Each status change records what settled the donation (the worker, a webhook or
 reconciliation), which is how a quietly failing path shows up. API errors are judged against an SLO, 99.5% of donation
 requests answered without 5xx over 30 days: the alerts fire on how fast that error budget is spent, so a short blip does
@@ -110,11 +110,13 @@ not wake anyone and a slow leak still opens a ticket.
 The rules are in [`alerts.yml`](sandbox/infra/monitoring/alerts.yml); CI tests each one with `promtool` (it fires on its
 problem and stays quiet on a peak that drains). `page` and `ticket` are labels for routing: here alerts fire in Prometheus,
 and sending a page to a phone or a ticket to a tracker is Alertmanager's job in the company's setup.
-Stopping the queue for four minutes fired `OutboxNotPublishing` in two and found two real bugs, now fixed; they and four
-other problems the checks found are written up as [postmortems](docs/postmortems.md). Dashboards, SLOs and all alerts:
+Alerts were also tried on real outages. Stopping the queue for four minutes fired `OutboxNotPublishing` in two and
+found two bugs; stopping the database showed that the API's own error metrics could not see it, because failed readiness
+took every pod out of the Service. Both are fixed, and these and five other problems the checks found are written up as
+[postmortems](docs/postmortems.md). Dashboards, SLOs and all alerts:
 [Operations](docs/operations.md).
 
-Delivery into a company's platform is covered in [Deploying it](docs/deployment.md): the Helm chart, secrets from Vault
+The DevOps side, delivery into a company's platform, is covered in [Deploying it](docs/deployment.md): the Helm chart, secrets from Vault
 through External Secrets, managed services outside the cluster, and CI that tests, scans and builds every change.
 
 ## Try it

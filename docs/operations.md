@@ -46,4 +46,4 @@ Each alert links to its **[runbook](runbooks.md)** and has unit tests ([`alerts_
 and when NATS came back the waiting donations were paid within seconds. This drill found two real bugs, both fixed: the NATS client
 gave up reconnecting for good after two minutes, and the backlog gauge read 0 exactly while tasks piled up.*
 
-**[Postmortems](postmortems.md)**: six problems the checks found, written up as incidents: cause, fix, lessons.
+**[Postmortems](postmortems.md)**: seven problems the checks found, written up as incidents: cause, fix, lessons.

@@ -170,7 +170,8 @@ run in CI. Each alert links to a [runbook](runbooks.md) with what to check and w
 
 The checks in this repo found real problems: payments stopping for good after a queue outage longer than two minutes (a library
 default), a circuit breaker multiplying retries during a provider outage, a deploy breaking the spread across zones, a chaos check
-that could not catch the bug it was written for, a dashboard showing donations lost that were not. Each is written up as a blameless
+that could not catch the bug it was written for, a dashboard showing donations lost that were not, donors waiting ten seconds
+while the database was down, and a database outage the error budget alerts could not see. Each is written up as a blameless
 postmortem with the cause, the fix, how the fix was verified and what changed. → [`postmortems.md`](postmortems.md)
 
 ### Can someone fake a "payment succeeded" webhook?
