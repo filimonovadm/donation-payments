@@ -42,9 +42,9 @@ Pausing the consumer while the breaker is open cut retries from 8,086 to 361 in 
 ![Business view of a chaos run](images/grafana-chaos.png)
 
 *The business dashboard after a shorter run (400 donations, same faults). The counts at the top come straight from the database:
-every donation ended succeeded or declined, none is still in progress. While Postgres was down, requests got a "try again" (503)
-within 3 seconds (orange; bottom panel) and the widget retried with the same key, so no donor was charged twice. Lost provider
-answers show in the payment result time: those donations waited for a late webhook or reconciliation.*
+every donation ended paid or declined by the bank, none is still in progress. While Postgres was down, presses got a "try again"
+(503, red in "Were presses accepted?") and the widget retried with the same key, so no donor was charged twice. Many provider
+answers were lost; the provider's notification confirmed those payments instead, which is why some donors waited over a minute.*
 
 ## Without the safeguards
 
@@ -105,9 +105,9 @@ All numbers come from one laptop and a mock provider: they show where the limits
 
 ![Business view of the 20x peak](images/grafana-load.png)
 
-*The 20× peak with one worker. Every donation is accepted in about 5 ms throughout. Payments pile up while the
-peak lasts (~7,000 in progress) and one worker clears them at a steady ~18 per second, so the last donors wait about
-6 minutes for the result; every one of the 9,449 succeeded.*
+*The 20× peak with one worker. Every press is accepted, with no errors. Payments queue up while the peak lasts and one worker
+clears them at a steady ~18 per second (about 1,100 a minute), so the last donors wait about 6 minutes for the result; every one
+of the 9,449 was paid.*
 
 ## Zone loss: drain a zone at the peak
 
