@@ -167,6 +167,16 @@ one worker of two restarting. Every rule has a unit test that it fires on its pr
 run in CI. Each alert links to a [runbook](runbooks.md) with what to check and what to do.
 → [`alerts.yml`](../sandbox/infra/monitoring/alerts.yml), [`alerts_test.yml`](../sandbox/infra/monitoring/alerts_test.yml)
 
+### How would you know a donor was charged twice in production?
+
+From the provider's own records. Every five minutes the worker reads the provider's report of the last 24 hours and compares it
+with ours per donation: two successful charges for one donation, or a charge for a donation we show as failed, do not have, or
+have left open for over 30 minutes. Any of these fires an alert at page level. In a drill with the provider key switched off it
+counted 3 donors charged twice and 140 charged but not shown as paid, the same as the separate per-donor count, and the alert
+fired. One mistake stays out of its reach: a repeated request that our API takes for a new donation looks to the provider like
+two donations, each charged once; that is prevented by idempotency in the API alone.
+→ [`audit.go`](../internal/payment/audit.go), [Operations](operations.md#checking-our-records-against-the-providers)
+
 ### What has gone wrong, and what did you do about it?
 
 The checks in this repo found real problems: payments stopping for good after a queue outage longer than two minutes (a library
