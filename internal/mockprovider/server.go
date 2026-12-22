@@ -45,6 +45,8 @@ type Charge struct {
 	DonationID  string `json:"donation_id"`
 	AmountMinor int64  `json:"amount_minor"`
 	Currency    string `json:"currency"`
+	// Created is zero for charges journaled before it existed.
+	Created time.Time `json:"created"`
 }
 
 const (
@@ -158,11 +160,24 @@ func (s *Server) getCharge(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, c)
 }
 
-// listCharges is the settlement report for checks; no faults.
-func (s *Server) listCharges(w http.ResponseWriter, _ *http.Request) {
+// listCharges is the settlement report; no faults. ?since=RFC3339 keeps
+// charges created at or after it.
+func (s *Server) listCharges(w http.ResponseWriter, r *http.Request) {
+	var since time.Time
+	if v := r.URL.Query().Get("since"); v != "" {
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "since must be RFC3339")
+			return
+		}
+		since = t
+	}
 	s.mu.Lock()
 	out := make([]record, 0, len(s.charges))
 	for key, c := range s.charges {
+		if !since.IsZero() && c.Created.Before(since) {
+			continue
+		}
 		out = append(out, record{Key: key, Charge: c})
 	}
 	s.mu.Unlock()
@@ -190,6 +205,7 @@ func (s *Server) chargeOnce(key string, req ChargeRequest) (c Charge, replayed b
 		DonationID:  req.DonationID,
 		AmountMinor: req.AmountMinor,
 		Currency:    req.Currency,
+		Created:     time.Now().UTC(),
 	}
 	if err := s.save(key, c); err != nil {
 		return Charge{}, false, err

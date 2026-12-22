@@ -49,6 +49,18 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	auditEvery, err := duration("AUDIT_INTERVAL", "5m")
+	if err != nil {
+		return err
+	}
+	auditWindow, err := duration("AUDIT_WINDOW", "24h")
+	if err != nil {
+		return err
+	}
+	auditGrace, err := duration("AUDIT_GRACE", "30m")
+	if err != nil {
+		return err
+	}
 	unknownAfter, err := duration("UNKNOWN_AFTER", "5m")
 	if err != nil {
 		return err
@@ -83,13 +95,25 @@ func run(log *slog.Logger) error {
 		LookupTimeout: chargeTimeout,
 		Batch:         100,
 	}
+	audit := &payment.Auditor{Store: store, Provider: client, Window: auditWindow, Grace: auditGrace, Timeout: 30 * time.Second}
 	recDone := make(chan struct{})
 	go func() {
 		defer close(recDone)
-		runReconciler(ctx, log, rec, reconcileEvery)
+		runEvery(ctx, log, "reconciliation", reconcileEvery, rec.RunOnce)
 	}()
-	// Runs before store.Close: the reconciler stops first.
-	defer func() { <-recDone }()
+	auditDone := make(chan struct{})
+	go func() {
+		defer close(auditDone)
+		runEvery(ctx, log, "audit", auditEvery, func(ctx context.Context) error {
+			m, err := audit.RunOnce(ctx)
+			if err == nil && m != (payment.Mismatches{}) {
+				log.Error("provider records disagree with ours", "charged_twice", m.ChargedTwice, "charged_not_shown_paid", m.ChargedNotShownPaid)
+			}
+			return err
+		})
+	}()
+	// Runs before store.Close: both loops stop first.
+	defer func() { <-recDone; <-auditDone }()
 
 	ms := &http.Server{Addr: metricsAddr, Handler: metrics.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	go func() {

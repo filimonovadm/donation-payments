@@ -128,3 +128,26 @@ func TestLookup(t *testing.T) {
 		}
 	})
 }
+
+func TestCharges_ReportSinceTime(t *testing.T) {
+	c := newClient(t, mockprovider.Config{})
+	ctx := context.Background()
+	before := time.Now().Add(-time.Second)
+	if err := c.Charge(ctx, "k1", d); err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.Charges(ctx, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].DonationID != d.ID || got[0].Status != "succeeded" || got[0].Created.Before(before) {
+		t.Fatalf("report since before the charge: got %+v, want the one charge", got)
+	}
+	got, err = c.Charges(ctx, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("report since a later time: got %d charges, want none", len(got))
+	}
+}

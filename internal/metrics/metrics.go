@@ -76,6 +76,11 @@ var (
 		Help: "Tasks dropped after too many attempts; reconciliation picks up their donations.",
 	})
 
+	// A gauge, not a counter: every audit pass recounts the whole report window.
+	ProviderMismatches = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "provider_mismatches",
+		Help: "Donations whose records disagree with the payment provider's report, by kind.",
+	}, []string{"kind"})
 	ReconcileRequeues = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "reconcile_requeues_total",
 		Help: "Stuck pending donations whose task the reconciler sent again.",

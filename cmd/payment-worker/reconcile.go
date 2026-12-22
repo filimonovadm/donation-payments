@@ -4,15 +4,13 @@ import (
 	"context"
 	"log/slog"
 	"time"
-
-	"github.com/filimonovadm/donation-payments/internal/payment"
 )
 
-// runReconciler runs a pass at start and every interval.
-func runReconciler(ctx context.Context, log *slog.Logger, r *payment.Reconciler, interval time.Duration) {
+// runEvery runs a pass at start and every interval until ctx is done.
+func runEvery(ctx context.Context, log *slog.Logger, name string, interval time.Duration, pass func(context.Context) error) {
 	for {
-		if err := r.RunOnce(ctx); err != nil && ctx.Err() == nil {
-			log.Warn("reconciliation pass failed", "err", err)
+		if err := pass(ctx); err != nil && ctx.Err() == nil {
+			log.Warn(name+" pass failed", "err", err)
 		}
 		select {
 		case <-ctx.Done():

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/filimonovadm/donation-payments/internal/donation"
 	"github.com/filimonovadm/donation-payments/internal/payment"
@@ -97,4 +98,27 @@ func decodeStatus(body io.Reader) error {
 	default:
 		return fmt.Errorf("unexpected charge status %q", cr.Status)
 	}
+}
+
+// Charges reads the provider's report of charges created since the given time.
+func (c *Client) Charges(ctx context.Context, since time.Time) ([]payment.ProviderCharge, error) {
+	u := c.baseURL + "/charges?since=" + url.QueryEscape(since.UTC().Format(time.RFC3339))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build request: %w", err)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("report request: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("provider answered %d: %s", resp.StatusCode, bytes.TrimSpace(msg))
+	}
+	var out []payment.ProviderCharge
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, fmt.Errorf("decode report: %w", err)
+	}
+	return out, nil
 }

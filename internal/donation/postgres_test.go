@@ -713,3 +713,20 @@ func TestPostgres_OutboxBacklog(t *testing.T) {
 		t.Fatalf("backlog %d after publishing (err %v), want 0", n, err)
 	}
 }
+
+func TestPostgres_Statuses(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	paid, open := newPending(t, s), newPending(t, s)
+	if _, err := s.SetStatus(ctx, paid.ID, StatusSucceeded); err != nil {
+		t.Fatal(err)
+	}
+	missing := "00000000-0000-0000-0000-000000000001"
+	got, err := s.Statuses(ctx, []string{paid.ID, open.ID, missing})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[paid.ID] != StatusSucceeded || got[open.ID] != StatusPending {
+		t.Fatalf("got %v; want %s succeeded, %s pending, nothing for the missing one", got, paid.ID, open.ID)
+	}
+}

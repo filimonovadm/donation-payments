@@ -210,6 +210,25 @@ LIMIT $3`
 	return items, nil
 }
 
+// Statuses returns the status of each listed donation that exists.
+func (p *Postgres) Statuses(ctx context.Context, ids []string) (map[string]Status, error) {
+	rows, err := p.pool.Query(ctx, `SELECT id, status FROM donations WHERE id = ANY($1::uuid[])`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("statuses: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[string]Status, len(ids))
+	for rows.Next() {
+		var id string
+		var st Status
+		if err := rows.Scan(&id, &st); err != nil {
+			return nil, fmt.Errorf("read status: %w", err)
+		}
+		out[id] = st
+	}
+	return out, rows.Err()
+}
+
 // Requeue unpublishes a task older than after. The age check in the UPDATE
 // keeps two reconcilers from both requeueing it.
 func (p *Postgres) Requeue(ctx context.Context, donationID string, after time.Duration) (bool, error) {
