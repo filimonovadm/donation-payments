@@ -8,6 +8,11 @@ All of it runs on one laptop with a mock provider: the numbers show where the li
 [`chaos.py`](../sandbox/checks/chaos.py) sends 1000 donations over a minute to a stack set up to fail, then checks the result
 against the provider's own records.
 
+![A chaos run on the business dashboard](images/chaos.gif)
+
+*The run of this design on the business dashboard: the banner says what is broken at the moment, the counts come from the
+database. The last frame compares it with the queue-only version.*
+
 | Fault injected | |
 |---|---|
 | Provider charges, then holds the answer past our timeout | 50% |

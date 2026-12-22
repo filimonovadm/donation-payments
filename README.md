@@ -22,28 +22,24 @@ and the dashboards are what a company would deploy. Questions a team asks before
 ## Mistakes it prevents
 
 Each row is a mistake that is easy to make on the company's side, what it cost in a test run, and how this repository
-avoids it. The costs come from chaos runs of 1,000 donations with half of the provider's answers lost, run once as is and once
-with the mistake put back in ([Results](docs/results.md)).
+avoids it. In the chaos runs 1,000 donations go through the same failures every time (half of the provider's answers lost, 1 call
+in 10 failing, webhooks sent twice, workers stopped, the database down), once as is and once with the mistake put back
+into the code ([Results](docs/results.md)).
 
-| The mistake | What it cost | How it is avoided here |
-|---|---|---|
-| A repeated request (a double click, a retry after a network error) is treated as a new donation | 79 of 1,000 donors charged twice | One donation per `Idempotency-Key`, enforced by a unique index in the database |
-| A retry or a status check reaches the provider under a new idempotency key | 461 donors who paid were shown as declined | The donor's key goes with every call to the provider, so a retry or a check finds the same charge |
-| Nobody listens to the provider's webhooks or checks its records | 484 donors who paid were never shown as paid; 506 donations stuck | Signed webhooks, each applied once, and a reconciliation pass every minute |
-| The donation is saved, then the service crashes before the payment is queued | the donation is accepted and never charged | The donation and its payment task are saved in one transaction (outbox); [tested](internal/donation/postgres_test.go) |
-| Every worker keeps calling a provider that is down | 8,086 retries in one run instead of 361 | Retries with growing pauses; workers stop taking tasks while the provider is down |
-| A deploy or a lost zone takes requests down | 64.5% of requests failed with one API replica and no PDB | One pod per zone, at least two kept running, graceful shutdown |
+| The mistake | What it cost | Measured by | How it is avoided here |
+|---|---|---|---|
+| A repeated request (a double click, a retry after a network error) is treated as a new donation | 79 of 1,000 donors charged twice | chaos run | One donation per `Idempotency-Key`, enforced by a unique index in the database |
+| A retry or a status check reaches the provider under a new idempotency key | 461 donors who paid were shown as declined | chaos run | The donor's key goes with every call to the provider, so a retry or a check finds the same charge |
+| Nobody listens to the provider's webhooks or checks its records | 484 donors who paid were never shown as paid; 506 donations stuck | chaos run | Signed webhooks, each applied once, and a reconciliation pass every minute |
+| The donation is saved, then the service crashes before the payment is queued | the donation is accepted and never charged | integration test | The donation and its payment task are saved in one transaction ([outbox](internal/donation/postgres_test.go)) |
+| Every worker keeps calling a provider that is down | 8,086 retries in one run instead of 361 | chaos run, before the fix | Retries with growing pauses; workers stop taking tasks while the provider is down |
+| A deploy or a lost zone takes requests down | 64.5% of requests failed with one API replica and no PDB | zone drain at a 20× peak | One pod per zone, at least two kept running, graceful shutdown |
 
 With the first three mistakes and a blind retry of timeouts together, 383 of 1,000 donors were charged more than once.
-Each donor gave a random amount from €1 to €100, €49,647 in all; the 780 extra charges took another €37,983 from them. With this design no donor was charged twice and none was left without a result.
-Half of the answers lost is far more than a real provider loses, but each lost answer costs the same. A blind retry with the
+Each donor gave a random amount from €1 to €100, €49,647 in all; the 780 extra charges took another €37,983 from them.
+With this design no donor was charged twice and none was left without a result. Half of the answers lost is far more than a real provider loses, but each lost answer costs the same. A blind retry with the
 same key did no harm against this mock provider; [Results](docs/results.md#without-the-safeguards) explains why the
 `unknown` status still matters with a real one.
-
-![A chaos run on the business dashboard](docs/images/chaos.gif)
-
-*The run of this design on the business dashboard: the banner says what is broken at the moment, the counts come from the
-database. The last frame compares it with the queue-only version.*
 
 ## Architecture
 
@@ -117,60 +113,7 @@ More: [Operations](docs/operations.md) (dashboards, SLOs, alerts), [Runbooks](do
 The default 2-core codespace is enough for this check; the load test and the zone drain need a bigger machine.
 A codespace uses the free monthly Codespaces quota of whoever opens it.
 
-**Locally** (needs Docker, [kind](https://kind.sigs.k8s.io), kubectl and Helm):
-
-```bash
-sandbox/up.sh      # the kind cluster with the app; Postgres, NATS, provider, Vault, Prometheus, Grafana next to it
-curl -i -X POST localhost:8080/donations \
-  -H 'Idempotency-Key: donation-1' -H 'Content-Type: application/json' \
-  -d '{"amount_minor":2500,"currency":"USD","campaign_id":"giving-tuesday"}'
-```
-
-Send the same command twice: the second answer is `200` with the same `id`. Then `GET localhost:8080/donations/<id>` shows it `succeeded`.
-
-| Service | Address |
-|---|---|
-| API | http://localhost:8080 |
-| Grafana (business view on the home page, no login to view) | http://localhost:3000 |
-| Prometheus | http://localhost:9090 |
-| Vault (token: `VAULT_ROOT_TOKEN` in the generated `sandbox/infra/.env`) | http://localhost:8200 |
-| Mock provider | http://localhost:8091 (`GET /charges` lists every charge) |
-
-```bash
-python3 sandbox/checks/chaos.py                                         # the chaos check (~8 min)
-sandbox/checks/zone-drain.sh                                            # drain zone-a under the 20x peak (~5 min)
-docker compose -f sandbox/infra/compose.yaml --profile load run --rm k6 # the load test (~3 min)
-sandbox/app/up.sh                                                       # after a code change: new image, helm upgrade
-kind delete cluster --name donations && docker compose -f sandbox/infra/compose.yaml down   # stop it all
-```
-
-## Test
-
-```bash
-go test ./...                       # unit tests, no infrastructure needed
-set -a; source sandbox/infra/.env; set +a   # the passwords sandbox/up.sh made
-TEST_DATABASE_URL="postgres://donation:$DB_PASSWORD@localhost:5433/donation?sslmode=disable" \
-TEST_NATS_URL=nats://localhost:4222 \
-  go test ./... -race -count=1      # plus integration tests against real Postgres and NATS
-```
-
-The key tests were checked against deliberately broken code: remove the protection, the test fails.
-CI runs on every push: gofmt, `go vet`, `govulncheck`, all tests with `-race` against real Postgres and NATS (a run with skipped
-tests fails), alert rule tests, Helm lint, image build and `trivy` scan. The chaos check runs weekly and the zone drain on
-every change to the Kubernetes setup; all results are public in the [Actions](https://github.com/filimonovadm/donation-payments/actions) tab.
-
-## Trade-offs
-
-- Delivery is at-least-once at every hop, so exactly-once comes from removing duplicates: the unique index, JetStream's
-  2-minute dedup window, the provider's idempotency key and the webhook `event_id`.
-- A timeout becomes `unknown` and is not retried. A retry with the same key would be safe at a well-behaved provider, but
-  the system asks the provider instead. Reconciliation waits 5 minutes before asking, so a charge still in progress is not read as "no charge".
-- The relay lives inside the API. Less to deploy and it scales with the API; `FOR UPDATE SKIP LOCKED` keeps replicas apart.
-  Under heavy load it shares CPU with request handling.
-- The circuit breaker is per worker replica. A shared breaker would need Redis or a service mesh (outlier detection).
-  "5 failures in a row" is crude: with 50% timeouts it opens often; a failure-rate window would be smoother.
-- Migrations run on the first start of an empty volume. On an existing volume new files in `migrations/` are applied by hand
-  (`docker exec -i donations-postgres psql -U donation -d donation < migrations/00N_*.sql`). A real deployment needs a migration tool.
+Running it locally, the tests and CI: [docs/running.md](docs/running.md).
 
 ## Layout
 
@@ -184,13 +127,4 @@ At the root is the product; everything that stands in for a company on one machi
 | `sandbox/infra` | the services outside the cluster; `monitoring/` holds alert rules with tests and Grafana dashboards |
 | `sandbox/app` | builds the image and installs the chart into the cluster |
 | `sandbox/checks` | chaos check, the same check with each safeguard switched off, k6 load test, zone drain |
-| `docs/` | how it works, results, operations, deployment, runbooks, postmortems, FAQ |
-
-## Next
-
-- Scale the worker on queue lag (KEDA on JetStream consumer pending) instead of a fixed replica count.
-- Two regions behind a health-checked load balancer, with failover.
-
-## License
-
-[MIT](LICENSE)
+| `docs/` | how it works and its trade-offs, results, running and testing, operations, deployment, runbooks, postmortems, FAQ |

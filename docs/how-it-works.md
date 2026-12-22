@@ -28,3 +28,16 @@ inside the `UPDATE` itself, so the worker, a webhook and reconciliation can race
 | A forged or repeated webhook | Webhooks are signed; each event is applied once | [signature tests](../internal/webhook/signature_test.go); chaos run: duplicate webhooks dropped |
 | A campaign brings a 20× peak | The API only saves the donation and answers; payments queue up and workers catch up | [load test](results.md#load-a-20-peak): 0 errors, p95 under 4 ms |
 | A deploy, or the loss of a whole availability zone | One copy per zone, taken out one at a time, finishing requests in flight | [zone drain at the peak](results.md#zone-loss-drain-a-zone-at-the-peak): 0 failed requests out of ~10,400 |
+
+## Trade-offs
+
+- Delivery is at-least-once at every hop, so exactly-once comes from removing duplicates: the unique index, JetStream's
+  2-minute dedup window, the provider's idempotency key and the webhook `event_id`.
+- A timeout becomes `unknown` and is not retried. A retry with the same key would be safe at a well-behaved provider, but
+  the system asks the provider instead. Reconciliation waits 5 minutes before asking, so a charge still in progress is not read as "no charge".
+- The relay that moves tasks from the outbox to the queue runs inside the API. There is less to deploy and it scales with
+  the API, and `FOR UPDATE SKIP LOCKED` keeps replicas from taking the same rows; under heavy load it shares CPU with requests.
+- Each worker replica has its own circuit breaker; a shared one would need Redis or a service mesh. It opens after
+  5 failures in a row, which with 50% timeouts happens often; a failure rate over a time window would be smoother.
+- Migrations run on the first start of an empty database. On an existing one, new files in `migrations/` are applied by hand
+  (`docker exec -i donations-postgres psql -U donation -d donation < migrations/00N_*.sql`). A real deployment needs a migration tool.
