@@ -222,6 +222,37 @@ tests:
         exp_samples:
           - value: 0.4
 
+  # --- provider records -----------------------------------------------------
+  - name: a donor charged twice stays in the report -> page
+    interval: 1m
+    input_series:
+      - series: 'provider_mismatches{job="worker",kind="charged_twice",instance="w1:9100"}'
+        values: '0 0 1x15'
+      - series: 'provider_mismatches{job="worker",kind="charged_twice",instance="w2:9100"}'
+        values: '0 0 1x15'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ProviderRecordsMismatch
+        exp_alerts:
+          - exp_labels: {severity: page, kind: charged_twice}
+            exp_annotations:
+              summary: "1 donations disagree with the provider's records (charged_twice)"
+              description: "A donor was charged twice, or was charged while we show the donation as not paid."
+              runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#providerrecordsmismatch"
+
+  - name: a mismatch settled before the next audit pass -> no page
+    interval: 1m
+    input_series:
+      - series: 'provider_mismatches{job="worker",kind="charged_not_shown_paid",instance="w1:9100"}'
+        values: '0 1 1 1 0x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ProviderRecordsMismatch
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: ProviderRecordsMismatch
+        exp_alerts: []
+
   # --- provider ---------------------------------------------------------------
   - name: breaker keeps reopening for 10 minutes -> page
     interval: 1m

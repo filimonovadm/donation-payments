@@ -105,6 +105,7 @@ not wake anyone and a slow leak still opens a ticket.
 | Payments are stuck after a peak | over 1,000 tasks waiting for 15 min | [`PaymentQueueNotDraining`](docs/runbooks.md#paymentqueuenotdraining), page |
 | Donations stop going through | under 90% succeed for 10 min, with enough traffic to tell | [`DonationSuccessRateLow`](docs/runbooks.md#donationsuccessratelow), page |
 | Donation requests fail (usually the database) | 5xx spend the 30-day error budget of 0.5% 14.4× too fast | [`DonationErrorBudgetBurnFast`](docs/runbooks.md#donationerrorbudgetburn), page |
+| A donor is charged twice, or charged and not shown as paid | the provider's report disagrees with our records | [`ProviderRecordsMismatch`](docs/runbooks.md#providerrecordsmismatch), page |
 | The normal path is losing payments | reconciliation settles over 10% of donations | [`ReconciliationSettlingTooMuch`](docs/runbooks.md#reconciliationsettlingtoomuch), ticket |
 
 The rules are in [`alerts.yml`](sandbox/infra/monitoring/alerts.yml); CI tests each one with `promtool` (it fires on its

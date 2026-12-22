@@ -118,6 +118,17 @@ groups:
           description: "The payment provider is failing. Donations wait as pending; check the provider's status page."
           runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#paymentproviderunavailable"
 
+      # The worker compares the provider's report with our records; any difference is money.
+      - alert: ProviderRecordsMismatch
+        expr: max by (kind) (provider_mismatches{job="worker"}) > 0
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $value }} donations disagree with the provider's records ({{ $labels.kind }})"
+          description: "A donor was charged twice, or was charged while we show the donation as not paid."
+          runbook_url: "https://github.com/filimonovadm/donation-payments/blob/main/docs/runbooks.md#providerrecordsmismatch"
+
       - alert: PaymentRetriesExhausted
         expr: sum(increase(task_give_ups_total[15m])) > 0
         labels:

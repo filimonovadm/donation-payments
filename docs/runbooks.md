@@ -147,6 +147,27 @@ spent, hold risky releases until it recovers; that is what the budget is for.
 
 **Escalate:** to the provider; tell the NPO-facing team if it lasts over 30 minutes.
 
+## ProviderRecordsMismatch
+
+**What:** every 5 minutes the worker reads the provider's report of the last 24 hours and compares it with our records.
+`kind="charged_twice"`: one donation has two or more successful charges. `kind="charged_not_shown_paid"`: the provider charged
+a donation that we show as `failed`, do not have, or have left `pending`/`unknown` for over 30 minutes.
+
+**Donors see:** charged twice, or charged while the widget told them the payment did not go through. They will write to the NPO
+or dispute the charge with their bank.
+
+**Check:**
+1. Which donations: `kubectl -n donations logs deploy/worker --since=30m | grep "disagree"` gives the counts; the provider's
+   report (`curl 'localhost:8091/charges?since=…'` here, the provider's dashboard in a company) gives the charges.
+2. What changed: `kubectl -n donations rollout history deploy/worker` and `deploy/api`. Both kinds come from code that sends a
+   charge under a new idempotency key or settles a donation without asking the provider; a release is the usual cause.
+
+**Do:** roll back the release if it started with one. Do not charge or refund by hand from this alert alone: confirm each
+donation in the provider's dashboard, refund duplicate charges there, and correct the status of charged donations. The alert
+stays on while the charges are in the 24-hour window; that is expected, the mismatch is real until it is resolved.
+
+**Escalate:** immediately: this is donors' money. Tell the NPO's support team before donors start writing.
+
 ## PaymentRetriesExhausted
 
 **What (ticket):** a payment task failed 15 times (about 40 minutes) and was dropped from the queue.

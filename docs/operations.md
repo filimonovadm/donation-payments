@@ -34,6 +34,7 @@ each one: the worker, a webhook or reconciliation. Grafana comes up with three d
 | `DonationErrorBudgetBurnFast` | donation requests fail fast enough to spend the month's error budget in days | page |
 | `DonationErrorBudgetBurnSlow` | a small steady error rate that would spend the month's budget | ticket |
 | `PaymentProviderUnavailable` | the provider has been down for 10 minutes | page |
+| `ProviderRecordsMismatch` | the provider's report and our records disagree: a donor charged twice, or charged and not shown as paid | page |
 | `PaymentRetriesExhausted` | a payment ran out of retries; reconciliation will settle it | ticket |
 | `ReconciliationSettlingTooMuch` | the safety net settles over 10% of donations: something goes missing | ticket |
 
@@ -45,5 +46,27 @@ Each alert links to its **[runbook](runbooks.md)** and has unit tests ([`alerts_
 *NATS stopped for four minutes. The API kept accepting donations into the outbox, `OutboxNotPublishing` fired after two minutes,
 and when NATS came back the waiting donations were paid within seconds. This drill found two real bugs, both fixed: the NATS client
 gave up reconnecting for good after two minutes, and the backlog gauge read 0 exactly while tasks piled up.*
+
+## Checking our records against the provider's
+
+Reconciliation asks the provider only about donations that are still open, so a mistake that settles a donation wrongly would
+stay invisible. Every five minutes the worker also reads the provider's report of the last 24 hours (a settlement report; here
+`GET /charges?since=`) and compares it with our records per donation:
+
+- **charged twice**: two or more successful charges for one donation, a retry sent under a new key;
+- **charged, not shown as paid**: the provider charged a donation that we show as `failed`, do not have, or have left open
+  for over 30 minutes.
+
+The counts are the `provider_mismatches{kind}` gauge, and `ProviderRecordsMismatch` pages when either stays above zero.
+→ [`audit.go`](../internal/payment/audit.go)
+
+**Drill.** The chaos check with the provider key switched off ([`1-no-provider-key.patch`](../sandbox/checks/without-safeguards/1-no-provider-key.patch)),
+300 donations: the audit counted 3 donors charged twice and 140 charged but not shown as paid, exactly what the separate
+per-donor count from the chaos check found, and the alert fired about seven minutes after the run started.
+
+**What it cannot see.** If our API takes a repeated request for a new donation, the provider sees two donations, each charged
+once; nothing in its report tells them apart. That mistake is prevented only by idempotency in the API and proven by its tests.
+A real provider's report also comes in pages and a few minutes late, and a mismatch resolved by a refund would need to be
+recorded as resolved; neither is built here.
 
 **[Postmortems](postmortems.md)**: seven problems the checks found, written up as incidents: cause, fix, lessons.
