@@ -88,16 +88,29 @@ database (step 11), and the widget, which asks every couple of seconds from step
 
 What happens when a step fails: [How the payment path handles failures](docs/how-it-works.md).
 
-## Operations
+## Operations: knowing before donors do
 
-Monitoring follows donations rather than machines. The main signal is the share of donations that succeed, and each status
-change records what settled it: the worker, a webhook or reconciliation. Grafana has a business view for the fundraising
-team, a dashboard for the engineer on call and one for watching a failure. Eight alerts page when money is at risk; each
-has unit tests and a runbook, and a queue outage fired one in two minutes while donations kept being accepted. Problems the
-checks found are written up as postmortems.
+Even with the mistakes above avoided, things break in production: the queue goes down, the provider stops answering, a
+deploy goes wrong. Monitoring here watches what a donor sees and what costs money, so the on-call engineer hears about it
+in minutes and knows what to do. Each status change records what settled the donation (the worker, a webhook or
+reconciliation), which is how a quietly failing path shows up.
 
-More: [Operations](docs/operations.md) (dashboards, SLOs, alerts), [Runbooks](docs/runbooks.md),
-[Postmortems](docs/postmortems.md), [Deploying it](docs/deployment.md) (Helm, secrets from Vault, managed services).
+| What breaks in production | The signal | Alert |
+|---|---|---|
+| The queue is down: donations are accepted, payments do not start | tasks wait in the outbox | `OutboxNotPublishing`, page after 2 min |
+| All payment workers are gone | no worker answers the metrics scrape | `NoPaymentWorkers`, page after 2 min |
+| The provider is down | the circuit breaker has not closed for 10 min | `PaymentProviderUnavailable`, page |
+| Payments are stuck after a peak | over 1,000 tasks waiting for 15 min | `PaymentQueueNotDraining`, page |
+| Donations stop going through | under 90% succeed for 10 min, with enough traffic to tell | `DonationSuccessRateLow`, page |
+| The normal path is losing payments | reconciliation settles over 10% of donations | `ReconciliationSettlingTooMuch`, ticket |
+
+Every alert has unit tests (it fires on its problem and stays quiet on a peak that drains) and a [runbook](docs/runbooks.md).
+Stopping the queue for four minutes fired `OutboxNotPublishing` in two and found two real bugs, now fixed; they and four
+other problems the checks found are written up as [postmortems](docs/postmortems.md). Dashboards, SLOs and all alerts:
+[Operations](docs/operations.md).
+
+Delivery into a company's platform is covered in [Deploying it](docs/deployment.md): the Helm chart, secrets from Vault
+through External Secrets, managed services outside the cluster, and CI that tests, scans and builds every change.
 
 ## Try it
 
