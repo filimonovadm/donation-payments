@@ -34,8 +34,8 @@ with the mistake put back in ([Results](docs/results.md)).
 | Every worker keeps calling a provider that is down | 8,086 retries in one run instead of 361 | Retries with growing pauses; workers stop taking tasks while the provider is down |
 | A deploy or a lost zone takes requests down | 64.5% of requests failed with one API replica and no PDB | One pod per zone, at least two kept running, graceful shutdown |
 
-With the first three mistakes and a blind retry of timeouts together, 383 of 1,000 donors were charged more than once:
-€37,983 on top of €49,647 donated. With this design no donor was charged twice and none was left without a result.
+With the first three mistakes and a blind retry of timeouts together, 383 of 1,000 donors were charged more than once.
+Each donor gave a random amount from €1 to €100, €49,647 in all; the 780 extra charges took another €37,983 from them. With this design no donor was charged twice and none was left without a result.
 Half of the answers lost is far more than a real provider loses, but each lost answer costs the same. A blind retry with the
 same key did no harm against this mock provider; [Results](docs/results.md#without-the-safeguards) explains why the
 `unknown` status still matters with a real one.

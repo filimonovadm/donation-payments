@@ -57,7 +57,7 @@ applies one, deploys it, runs the chaos check, counts the damage per donor and p
 | The idempotency key at the provider: each attempt sent as a new payment | 3 | 461 | 0 |
 | Webhooks and reconciliation | 0 | 484 | 506 |
 | `unknown`: a timeout is retried at once, with the same key | 0 | 0 | 0 |
-| All of the above: the queue only | 383 (780 extra charges, €37,983 on top of €49,647) | 39 | 359 |
+| All of the above: the queue only | 383 (780 extra charges: €37,983 on top of the €49,647 these donors meant to give) | 39 | 359 |
 
 What each row shows:
 
