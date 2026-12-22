@@ -1,22 +1,22 @@
 diff --git a/cmd/payment-worker/main.go b/cmd/payment-worker/main.go
-index 80355d5..ce3cbae 100644
+index cd39172..6eed35b 100644
 --- a/cmd/payment-worker/main.go
 +++ b/cmd/payment-worker/main.go
-@@ -86,7 +86,8 @@ func run(log *slog.Logger) error {
+@@ -99,7 +99,8 @@ func run(log *slog.Logger) error {
  	recDone := make(chan struct{})
  	go func() {
  		defer close(recDone)
--		runReconciler(ctx, log, rec, reconcileEvery)
+-		runEvery(ctx, log, "reconciliation", reconcileEvery, rec.RunOnce)
 +		_, _ = rec, reconcileEvery // WITHOUT SAFEGUARDS: no reconciliation
 +		<-ctx.Done()
  	}()
- 	// Runs before store.Close: the reconciler stops first.
- 	defer func() { <-recDone }()
+ 	auditDone := make(chan struct{})
+ 	go func() {
 diff --git a/internal/api/handler.go b/internal/api/handler.go
-index 953cbc1..8e1cba5 100644
+index d42ffa1..a4ea94c 100644
 --- a/internal/api/handler.go
 +++ b/internal/api/handler.go
-@@ -225,6 +225,10 @@ func (s *Server) providerWebhook(w http.ResponseWriter, r *http.Request) {
+@@ -220,6 +220,10 @@ func (s *Server) providerWebhook(w http.ResponseWriter, r *http.Request) {
  		return
  	}
  

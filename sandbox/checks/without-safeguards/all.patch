@@ -1,22 +1,22 @@
 diff --git a/cmd/payment-worker/main.go b/cmd/payment-worker/main.go
-index 80355d5..ce3cbae 100644
+index cd39172..6eed35b 100644
 --- a/cmd/payment-worker/main.go
 +++ b/cmd/payment-worker/main.go
-@@ -86,7 +86,8 @@ func run(log *slog.Logger) error {
+@@ -99,7 +99,8 @@ func run(log *slog.Logger) error {
  	recDone := make(chan struct{})
  	go func() {
  		defer close(recDone)
--		runReconciler(ctx, log, rec, reconcileEvery)
+-		runEvery(ctx, log, "reconciliation", reconcileEvery, rec.RunOnce)
 +		_, _ = rec, reconcileEvery // WITHOUT SAFEGUARDS: no reconciliation
 +		<-ctx.Done()
  	}()
- 	// Runs before store.Close: the reconciler stops first.
- 	defer func() { <-recDone }()
+ 	auditDone := make(chan struct{})
+ 	go func() {
 diff --git a/internal/api/handler.go b/internal/api/handler.go
-index 953cbc1..c299904 100644
+index d42ffa1..3669426 100644
 --- a/internal/api/handler.go
 +++ b/internal/api/handler.go
-@@ -110,6 +110,7 @@ func (s *Server) createDonation(w http.ResponseWriter, r *http.Request) {
+@@ -105,6 +105,7 @@ func (s *Server) createDonation(w http.ResponseWriter, r *http.Request) {
  		writeError(w, http.StatusBadRequest, "Idempotency-Key header is required (max 255 chars)")
  		return
  	}
@@ -24,7 +24,7 @@ index 953cbc1..c299904 100644
  
  	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
  	dec.DisallowUnknownFields()
-@@ -225,6 +226,10 @@ func (s *Server) providerWebhook(w http.ResponseWriter, r *http.Request) {
+@@ -220,6 +221,10 @@ func (s *Server) providerWebhook(w http.ResponseWriter, r *http.Request) {
  		return
  	}
  
