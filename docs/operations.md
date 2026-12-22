@@ -57,7 +57,8 @@ stay invisible. Every five minutes the worker also reads the provider's report o
 - **charged, not shown as paid**: the provider charged a donation that we show as `failed`, do not have, or have left open
   for over 30 minutes.
 
-The counts are the `provider_mismatches{kind}` gauge, and `ProviderRecordsMismatch` pages when either stays above zero.
+The counts are the `provider_mismatches{kind}` gauge, shown on the **Donations** dashboard, and `ProviderRecordsMismatch`
+pages when either stays above zero.
 → [`audit.go`](../internal/payment/audit.go)
 
 **Drill.** The chaos check with the provider key switched off ([`1-no-provider-key.patch`](../sandbox/checks/without-safeguards/1-no-provider-key.patch)),
@@ -66,7 +67,9 @@ per-donor count from the chaos check found, and the alert fired about seven minu
 
 **What it cannot see.** If our API takes a repeated request for a new donation, the provider sees two donations, each charged
 once; nothing in its report tells them apart. That mistake is prevented only by idempotency in the API and proven by its tests.
-A real provider's report also comes in pages and a few minutes late, and a mismatch resolved by a refund would need to be
-recorded as resolved; neither is built here.
+**Scale.** Each pass reads the whole 24-hour report and looks up every charged donation in one query: hundreds of rows here,
+but about 8.6 million a day at a steady 100 donations a second. Every worker replica also runs the same pass. In production the
+report is read page by page from a saved cursor, only new charges are compared, and one instance runs it (a CronJob or a
+leader). A mismatch resolved by a refund would also need to be recorded as resolved. None of this is built here.
 
 **[Postmortems](postmortems.md)**: seven problems the checks found, written up as incidents: cause, fix, lessons.
