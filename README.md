@@ -10,70 +10,40 @@
 ![Postgres](https://img.shields.io/badge/Postgres-17-4169E1?logo=postgresql&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Payment intake backend for online fundraising. Donors give to non-profits through a widget embedded on the NPO's site,
-and the backend must accept every donation exactly once: through traffic peaks, payment provider failures and the loss of a whole availability zone.
+Most payment providers are idempotent on their side. The mistakes that charge a donor twice or lose a payment are made on
+the company's side of the integration: in its own API, database, queue, worker and webhook handler. This repository is a
+worked example of that side for online fundraising, where donors give to non-profits through a widget on the NPO's site,
+together with the evidence that it holds up under failure.
 
-Payment providers such as Stripe are idempotent on their side. Double charges and lost payments come from your own side
-of the integration: the API, the database, the queue, the worker and the webhook handler that every company writes itself.
-This repository designs that side and proves it under failure: no donation lost, no donor charged twice.
-Every number below comes from a script in this repo and can be re-run; details are in **[Results](docs/results.md)**.
+The provider and the availability zones are emulated (a mock provider with configurable faults, a kind cluster with three
+nodes labelled as zones), so everything runs on one machine and no real payments are made. The Helm chart, the alert rules
+and the dashboards are what a company would deploy. Questions a team asks before adopting it are answered in the [FAQ](docs/FAQ.md).
 
-**Same failures, with and without the safeguards.** 1,000 donations while the provider loses half of its answers, fails
-1 call in 10 and sends webhooks twice, workers stop and the database goes down. Every version has the same queue and retries;
-each row switches safeguards off ([how, and what each row means](docs/results.md#without-the-safeguards)).
+## Mistakes it prevents
 
-| Switched off | Donors charged more than once | Paid, but shown as not paid | Left without a result |
-|---|---|---|---|
-| nothing: this design | **0** | **0** | **0** |
-| idempotency in the API | 79 | 0 | 0 |
-| the idempotency key at the provider | 3 | 461 | 0 |
-| webhooks and reconciliation | 0 | 484 | 506 |
-| `unknown`: a timeout retried at once, with the same key | 0 | 0 | 0 |
-| all of them: the queue only | **383** (€37,983 on top of €49,647 donated) | 39 | 359 |
+Each row is a mistake that is easy to make on the company's side, what it cost in a test run, and how this repository
+avoids it. The costs come from chaos runs of 1,000 donations with half of the provider's answers lost, run once as is and once
+with the mistake put back in ([Results](docs/results.md)).
 
-Draining a whole availability zone at a 20× peak fails **0** of ~10,400 requests; with one API replica and no PDB, 64.5%.
-The `unknown` row is zero because the mock provider is idempotent by key; Results says why it still matters with a real one.
-Half of the answers lost is far more than a real provider loses, but every lost answer costs the same.
+| The mistake | What it cost | How it is avoided here |
+|---|---|---|
+| A repeated request (a double click, a retry after a network error) is treated as a new donation | 79 of 1,000 donors charged twice | One donation per `Idempotency-Key`, enforced by a unique index in the database |
+| A retry or a status check reaches the provider under a new idempotency key | 461 donors who paid were shown as declined | The donor's key goes with every call to the provider, so a retry or a check finds the same charge |
+| Nobody listens to the provider's webhooks or checks its records | 484 donors who paid were never shown as paid; 506 donations stuck | Signed webhooks, each applied once, and a reconciliation pass every minute |
+| The donation is saved, then the service crashes before the payment is queued | the donation is accepted and never charged | The donation and its payment task are saved in one transaction (outbox); [tested](internal/donation/postgres_test.go) |
+| Every worker keeps calling a provider that is down | 8,086 retries in one run instead of 361 | Retries with growing pauses; workers stop taking tasks while the provider is down |
+| A deploy or a lost zone takes requests down | 64.5% of requests failed with one API replica and no PDB | One pod per zone, at least two kept running, graceful shutdown |
 
-**What the operations side adds:**
-
-- **Failures are injected, not hoped for.** The chaos check runs in CI every week and checks every donation against the provider's
-  own records; every safeguard is tested by breaking it.
-- **No downtime on deploys and zone loss.** One pod per zone, a PDB and graceful shutdown; a zone drained at the 20× peak runs in CI.
-- **Monitoring counts donations, not CPU.** SLOs on acceptance and on the payment result; 8 alerts, each unit-tested: a queue outage
-  fired an alert in 2 minutes while donors noticed nothing.
-- **Ready for an incident.** A runbook for every alert and six postmortems of problems the checks found.
-- **Fits a company platform.** A Helm chart, secrets from Vault through External Secrets, managed services outside the cluster;
-  CI scans the code and the image for vulnerabilities and pins every action.
-
-**[FAQ](docs/FAQ.md)**: can a donor be charged twice, what happens when the provider times out or the database goes down,
-how it survives a peak and a zone loss, and what adopting it with another provider or database takes.
+With the first three mistakes and a blind retry of timeouts together, 383 of 1,000 donors were charged more than once:
+€37,983 on top of €49,647 donated. With this design no donor was charged twice and none was left without a result.
+Half of the answers lost is far more than a real provider loses, but each lost answer costs the same. A blind retry with the
+same key did no harm against this mock provider; [Results](docs/results.md#without-the-safeguards) explains why the
+`unknown` status still matters with a real one.
 
 ![A chaos run on the business dashboard](docs/images/chaos.gif)
 
-*The run of this design, as the business dashboard showed it, and the comparison at the end. The banner says what is broken at that moment; the counts
-come from the database. Payments pile up while things break and every one ends paid or declined by the bank.*
-
-## What can go wrong
-
-Fundraising traffic is spiky: a campaign launch or Giving Tuesday brings 20× the usual load within minutes, while payment
-providers time out, send webhooks twice and clients retry. Each row is something that happens in real payments, what stops it
-from costing a donor or an NPO money, and where that is proven.
-
-| What can happen | What protects the donor | Proof |
-|---|---|---|
-| The donor clicks twice, or the network repeats the request | One donation per `Idempotency-Key`; the same key goes to the provider, so a repeat is never a second charge | 50 parallel requests with one key make one donation ([test](internal/donation/postgres_test.go)); [chaos run](docs/results.md#chaos-check-1000-donations-under-failures): 0 double charges |
-| The service crashes or the queue is down right after a donation is accepted | The donation and its payment task are saved in one transaction and sent on once the queue is back | [outbox tests](internal/donation/postgres_test.go); [queue outage drill](docs/operations.md): paid within seconds after recovery |
-| The provider charged the card, but its answer got lost | The donation is marked "unknown" instead of being charged again; the provider's webhook or a reconciliation check settles it | [chaos run](docs/results.md#chaos-check-1000-donations-under-failures) with half the answers lost: every status matches the provider's records |
-| The provider is down | Payments wait in the queue and retry with growing pauses; calls stop while it is down, so it is not flooded when it comes back | [breaker tests](internal/payment/breaker_test.go); chaos run: nothing left in progress |
-| A forged or repeated webhook | Webhooks are signed; each event is applied once | [signature tests](internal/webhook/signature_test.go); chaos run: duplicate webhooks dropped |
-| A campaign brings a 20× peak | The API only saves the donation and answers; payments queue up and workers catch up | [load test](docs/results.md#load-a-20-peak): 0 errors, p95 under 4 ms |
-| A deploy, or the loss of a whole availability zone | One copy per zone, taken out one at a time, finishing requests in flight | [zone drain at the peak](docs/results.md#zone-loss-drain-a-zone-at-the-peak): 0 failed requests out of ~10,400 |
-
-**Scope.** The payment provider and the zones are emulated: a mock provider with configurable faults (it honours idempotency keys,
-charges and then loses the answer, sends webhooks late and twice) and a kind cluster whose three nodes are labelled as zones.
-Postgres, NATS, Vault and monitoring run as single containers next to the cluster, standing in for managed services.
-No real payments or card data are processed.
+*The run of this design on the business dashboard: the banner says what is broken at the moment, the counts come from the
+database. The last frame compares it with the queue-only version.*
 
 ## Architecture
 
@@ -120,29 +90,18 @@ The answer at step 3 means "accepted", not "paid". The worker does not report ba
 database (step 11), and the widget, which asks every couple of seconds from step 3 on, finds it there on its next question
 (steps 12–14), shows it and stops asking. A bank decline is final.
 
-**When something goes wrong:**
-
-| What goes wrong | What the system does | What the donor sees |
-|---|---|---|
-| The widget sends step 1 again (lost answer, double click) | The same request key returns the same donation; nothing new is saved | the same donation, charged once |
-| The provider is unavailable at step 9 (error, no connection) | The worker tries again later, with growing pauses. After 5 failures in a row it stops taking tasks for 30 s (circuit breaker): they wait in the queue instead of failing | "in progress" a little longer |
-| No answer at step 10 in time: the card may or may not be charged | The status becomes "unknown" and the card is **not** charged again. The provider's notification (webhook) or the check below gives the result | "in progress", then the result |
-| The provider sends its notification (webhook), maybe late or twice | The API checks its signature, stores it once by event ID and sets the status; a second copy changes nothing | the result |
-| A task is lost or runs out of retries | Every minute a check (reconciliation) asks the provider about unknown and stuck donations, then sets the status or sends the task again | the result, later |
-| The worker and a webhook report at the same time | The status is checked and changed in one database step, so the first final answer wins | one result |
-
-Status changes follow fixed rules (`pending → succeeded | failed | unknown`, `unknown → succeeded | failed`) and are checked
-inside the `UPDATE` itself, so the worker, a webhook and reconciliation can race without overwriting a final status.
+What happens when a step fails: [How the payment path handles failures](docs/how-it-works.md).
 
 ## Operations
 
-- Monitoring counts donations and payments, not CPU: the SLI is the share of donations that succeeded, and every status change
-  records what settled it (the worker, a webhook or reconciliation). An agent in the cluster sends metrics to the central Prometheus.
-- Three Grafana dashboards: a business view for the fundraising team, one for the engineer on call, one for watching a failure.
-- 8 alerts, `page` when money is at risk now and `ticket` when it can wait a day, each with unit tests and a runbook.
+Monitoring follows donations rather than machines. The main signal is the share of donations that succeed, and each status
+change records what settled it: the worker, a webhook or reconciliation. Grafana has a business view for the fundraising
+team, a dashboard for the engineer on call and one for watching a failure. Eight alerts page when money is at risk; each
+has unit tests and a runbook, and a queue outage fired one in two minutes while donations kept being accepted. Problems the
+checks found are written up as postmortems.
 
-Dashboards, promises (SLO) and alerts: **[Operations](docs/operations.md)** · **[Runbooks](docs/runbooks.md)** ·
-**[Postmortems](docs/postmortems.md)**: six problems the checks found, written up as incidents.
+More: [Operations](docs/operations.md) (dashboards, SLOs, alerts), [Runbooks](docs/runbooks.md),
+[Postmortems](docs/postmortems.md), [Deploying it](docs/deployment.md) (Helm, secrets from Vault, managed services).
 
 ## Try it
 
@@ -202,15 +161,15 @@ every change to the Kubernetes setup; all results are public in the [Actions](ht
 
 ## Trade-offs
 
-- **Exactly-once is built, not given.** Delivery is at-least-once at every hop; duplicates are absorbed by the unique index,
-  JetStream's 2-minute dedup window, the provider's idempotency key and the webhook `event_id`.
-- **`unknown` waits instead of retrying.** A retry with the same key would be safe at a well-behaved provider, but the rule here is
-  to ask, not guess. Reconciliation waits 5 minutes before asking, so a charge still in progress is not read as "no charge".
-- **The relay lives inside the API.** Less to deploy and it scales with the API; `FOR UPDATE SKIP LOCKED` keeps replicas apart.
+- Delivery is at-least-once at every hop, so exactly-once comes from removing duplicates: the unique index, JetStream's
+  2-minute dedup window, the provider's idempotency key and the webhook `event_id`.
+- A timeout becomes `unknown` and is not retried. A retry with the same key would be safe at a well-behaved provider, but
+  the system asks the provider instead. Reconciliation waits 5 minutes before asking, so a charge still in progress is not read as "no charge".
+- The relay lives inside the API. Less to deploy and it scales with the API; `FOR UPDATE SKIP LOCKED` keeps replicas apart.
   Under heavy load it shares CPU with request handling.
-- **The circuit breaker is per worker replica.** A shared breaker would need Redis or a service mesh (outlier detection).
+- The circuit breaker is per worker replica. A shared breaker would need Redis or a service mesh (outlier detection).
   "5 failures in a row" is crude: with 50% timeouts it opens often; a failure-rate window would be smoother.
-- **Migrations run on the first start of an empty volume.** On an existing volume new files in `migrations/` are applied by hand
+- Migrations run on the first start of an empty volume. On an existing volume new files in `migrations/` are applied by hand
   (`docker exec -i donations-postgres psql -U donation -d donation < migrations/00N_*.sql`). A real deployment needs a migration tool.
 
 ## Layout
@@ -225,7 +184,7 @@ At the root is the product; everything that stands in for a company on one machi
 | `sandbox/infra` | the services outside the cluster; `monitoring/` holds alert rules with tests and Grafana dashboards |
 | `sandbox/app` | builds the image and installs the chart into the cluster |
 | `sandbox/checks` | chaos check, the same check with each safeguard switched off, k6 load test, zone drain |
-| `docs/` | results, operations, deployment, runbooks, postmortems, FAQ |
+| `docs/` | how it works, results, operations, deployment, runbooks, postmortems, FAQ |
 
 ## Next
 
