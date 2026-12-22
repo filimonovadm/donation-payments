@@ -24,16 +24,16 @@ and the dashboards are what a company would deploy. Questions a team asks before
 Each row is a mistake that is easy to make on the company's side, what it cost in a test run, and how this repository
 avoids it. In the chaos runs 1,000 donations go through the same failures every time (half of the provider's answers lost, 1 call
 in 10 failing, webhooks sent twice, workers stopped, the database down), once as is and once with the mistake put back
-into the code ([Results](docs/results.md)).
+into the code ([Results](docs/results.md)). Each "chaos run" link opens the patch that puts the mistake back.
 
 | The mistake | What it cost | Measured by | How it is avoided here |
 |---|---|---|---|
-| A repeated request (a double click, a retry after a network error) is treated as a new donation | 79 of 1,000 donors charged twice | chaos run | One donation per `Idempotency-Key`, enforced by a unique index in the database |
-| A retry or a status check reaches the provider under a new idempotency key | 461 donors who paid were shown as declined | chaos run | The donor's key goes with every call to the provider, so a retry or a check finds the same charge |
-| Nobody listens to the provider's webhooks or checks its records | 484 donors who paid were never shown as paid; 506 donations stuck | chaos run | Signed webhooks, each applied once, and a reconciliation pass every minute |
-| The donation is saved, then the service crashes before the payment is queued | the donation is accepted and never charged | integration test | The donation and its payment task are saved in one transaction ([outbox](internal/donation/postgres_test.go)) |
-| Every worker keeps calling a provider that is down | 8,086 retries in one run instead of 361 | chaos run, before the fix | Retries with growing pauses; workers stop taking tasks while the provider is down |
-| A deploy or a lost zone takes requests down | 64.5% of requests failed with one API replica and no PDB | zone drain at a 20× peak | One pod per zone, at least two kept running, graceful shutdown |
+| A repeated request (a double click, a retry after a network error) is treated as a new donation | 79 of 1,000 donors charged twice | [chaos run](sandbox/checks/without-safeguards/2-no-api-idempotency.patch) | One donation per `Idempotency-Key`, enforced by a unique index in the database |
+| A retry or a status check reaches the provider under a new idempotency key | 461 donors who paid were shown as declined | [chaos run](sandbox/checks/without-safeguards/1-no-provider-key.patch) | The donor's key goes with every call to the provider, so a retry or a check finds the same charge |
+| Nobody listens to the provider's webhooks or checks its records | 484 donors who paid were never shown as paid; 506 donations stuck | [chaos run](sandbox/checks/without-safeguards/4-no-webhooks-or-reconciliation.patch) | Signed webhooks, each applied once, and a reconciliation pass every minute |
+| The donation is saved, then the service crashes before the payment is queued | the donation is accepted and never charged | [integration test](internal/donation/postgres_test.go) | The donation and its payment task are saved in one transaction (outbox) |
+| Every worker keeps calling a provider that is down | 8,086 retries in one run instead of 361 | [chaos run, before the fix](docs/results.md#chaos-check-1000-donations-under-failures) | Retries with growing pauses; workers stop taking tasks while the provider is down |
+| A deploy or a lost zone takes requests down | 64.5% of requests failed with one API replica and no PDB | [zone drain at a 20× peak](sandbox/checks/zone-drain.sh) | One pod per zone, at least two kept running, graceful shutdown |
 
 With the first three mistakes and a blind retry of timeouts together, 383 of 1,000 donors were charged more than once.
 Each donor gave a random amount from €1 to €100, €49,647 in all; the 780 extra charges took another €37,983 from them.
