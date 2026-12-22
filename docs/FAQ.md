@@ -93,7 +93,9 @@ have been 20 `unknown` donations into 5 `unknown` and 15 still `pending`, all se
 
 ### The database goes down mid-campaign.
 
-The API answers `503` and its readiness probe fails, so the load balancer stops sending traffic; clients retry with the same key.
+Each request waits at most 3 s for the database and gets `503` with `Retry-After`; clients retry with the same key. Pods stay
+ready: if readiness followed a shared database, the outage would empty the Service and donors would get refused connections
+the API never sees, so its error budget alerts would stay quiet.
 When the database returns, every retry gets the original donation, not a new one. In the chaos run Postgres was stopped for 10 s:
 888 client retries, all answered with the original donation; 40 webhooks got `500`, were redelivered by the provider and applied once.
 

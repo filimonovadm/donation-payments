@@ -114,13 +114,17 @@ budget is 0.5% of requests. The alerts fire on how fast that budget is being spe
 **Check:**
 1. Postgres: `docker ps -f name=donations-postgres`, `kubectl -n donations logs deploy/api --since=10m | grep -i error`.
    Almost every 5xx here is the database.
-2. Readiness: `kubectl -n donations get pods -l app=api`. Pods that are not ready get no traffic.
+2. Pods: `kubectl -n donations get pods -l app=api`. Readiness does not follow the database, so pods stay ready and answer
+   `503` during its outage; pods that are not ready are shutting down or failing to start.
 3. A release? `kubectl -n donations rollout history deploy/api`
 4. How much budget is left: the **Error budget left (30 days)** panel on the **Donations** dashboard.
 
 **Do:** restore the database; `rollout undo` if it started with a release. No data repair is needed: a request either
 committed the donation or did not, and the retry with the same key finishes the job. For the slow burn, find the steady
 source of errors in the API log during working hours.
+
+The page clears once the error ratio over the last 30 minutes falls under 3%, so it can stay on up to half an hour after
+the cause is fixed; that is expected.
 
 **Escalate:** the fast burn immediately if the database is down: donations are being turned away. If the month's budget is
 spent, hold risky releases until it recovers; that is what the budget is for.

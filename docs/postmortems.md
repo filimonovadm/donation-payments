@@ -12,6 +12,7 @@ checks on the local stack or in CI, before any donor was affected; the "impact" 
 | 4 | [The chaos check could not catch the bug it was written for](#4-the-chaos-check-could-not-catch-the-bug-it-was-written-for) | breaking the worker on purpose | `99a51b1`, `2149f39` |
 | 5 | [The dashboard showed 29 donations lost that were not](#5-the-dashboard-showed-29-donations-lost-that-were-not) | reviewing a load test | `5b3892c` |
 | 6 | [Donors waited 10 seconds while the database was down](#6-donors-waited-10-seconds-while-the-database-was-down) | a new dashboard panel during a chaos run | `9706824` |
+| 7 | [A database outage was invisible to the error budget](#7-a-database-outage-was-invisible-to-the-error-budget) | live drill of the burn-rate alerts | `1148351` |
 
 ---
 
@@ -151,3 +152,28 @@ all 7 checks pass.
 
 **Lessons.** Every call over the network needs a time limit of its own; how a dependency fails depends on the network around it,
 so moving a service is a reason to repeat its failure drills.
+
+## 7. A database outage was invisible to the error budget
+
+**Summary.** With Postgres stopped for four minutes under steady traffic, the API's error ratio stayed near 1% and the new
+burn-rate alert did not fire. Almost every donor got an error in that time.
+
+**Impact (had it reached production).** A long database outage in the middle of a campaign would page nobody through the
+API's alerts; the error budget would show the month as healthy.
+
+**Detection.** A drill for the new error budget alerts: two requests a second, Postgres stopped for four minutes.
+
+**Root cause.** The readiness probe pinged the database. With the database down every API pod failed readiness at once,
+the Service had no endpoints left, and clients got refused connections. Those requests never reached the API, so its
+metrics, and every alert built on them, could not see them.
+
+**Fix.** Readiness no longer depends on the database; it fails only while a pod is shutting down. During an outage each
+request already gets a fast `503` with `Retry-After` (postmortem 6), which donors' widgets retry and the SLI counts.
+A test with a database that never answers fails if readiness checks it again.
+
+**Verified.** Same drill: all three pods stayed in the Service, the 5-minute error ratio rose to about 80%, the fast-burn
+page fired about 2.5 minutes into the outage; after the database came back all 2,146 drill donations succeeded.
+
+**Lessons.** A readiness probe should fail for what is wrong with this pod, not for a dependency every pod shares: a shared
+failure empties the Service at once. And an SLI measured by the server cannot see requests that never reach it; in a
+company it is also measured at the load balancer.
