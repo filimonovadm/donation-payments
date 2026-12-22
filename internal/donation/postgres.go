@@ -31,8 +31,6 @@ func NewPostgres(ctx context.Context, dsn string) (*Postgres, error) {
 
 func (p *Postgres) Close() { p.pool.Close() }
 
-func (p *Postgres) Ping(ctx context.Context) error { return p.pool.Ping(ctx) }
-
 const cols = `id, amount_minor, currency, campaign_id, status, created_at`
 
 // Create inserts the donation and its outbox task in one transaction. With

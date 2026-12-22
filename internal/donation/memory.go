@@ -14,7 +14,6 @@ type Memory struct {
 	byKey  map[string]memEntry
 	byID   map[string]Donation
 	events map[string]bool
-	PingFn func() error
 	// ApplyErr, if set, is returned by ApplyEvent (a broken database).
 	ApplyErr error
 }
@@ -88,13 +87,6 @@ func (m *Memory) ApplyEvent(_ context.Context, ev ProviderEvent) (bool, bool, er
 		}
 	}
 	return false, false, nil
-}
-
-func (m *Memory) Ping(context.Context) error {
-	if m.PingFn != nil {
-		return m.PingFn()
-	}
-	return nil
 }
 
 func newID() string {

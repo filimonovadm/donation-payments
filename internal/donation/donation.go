@@ -50,7 +50,6 @@ type Store interface {
 	// Create returns the earlier donation and false for a repeated key.
 	Create(ctx context.Context, key, requestHash string, n Input) (d Donation, created bool, err error)
 	Get(ctx context.Context, id string) (Donation, error)
-	Ping(ctx context.Context) error
 	// ApplyEvent: duplicate means the event was seen; changed means the
 	// status moved.
 	ApplyEvent(ctx context.Context, ev ProviderEvent) (duplicate, changed bool, err error)

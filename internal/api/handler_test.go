@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -124,7 +123,7 @@ func TestGet(t *testing.T) {
 }
 
 func TestReadyz(t *testing.T) {
-	s, h, store := newTestServer(t)
+	s, h, _ := newTestServer(t)
 	get := func() int {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
@@ -134,11 +133,6 @@ func TestReadyz(t *testing.T) {
 	if c := get(); c != http.StatusOK {
 		t.Fatalf("healthy: want 200, got %d", c)
 	}
-	store.PingFn = func() error { return errors.New("db down") }
-	if c := get(); c != http.StatusServiceUnavailable {
-		t.Fatalf("db down: want 503, got %d", c)
-	}
-	store.PingFn = nil
 	s.SetShuttingDown()
 	if c := get(); c != http.StatusServiceUnavailable {
 		t.Fatalf("shutting down: want 503, got %d", c)
@@ -212,5 +206,28 @@ func TestDatabaseNotAnswering_FastRetryableAnswer(t *testing.T) {
 				t.Fatal("no answer within 1s: the request waits for the database without a limit")
 			}
 		})
+	}
+}
+
+// If readiness followed the database, an outage would empty the Service: donors would get refused
+// connections, and the API would not count them in its SLI.
+func TestDatabaseNotAnswering_PodStaysReady(t *testing.T) {
+	s := New(hangingStore{donation.NewMemory()}, slog.New(slog.NewTextHandler(io.Discard, nil)), webhookSecret)
+	s.DBTimeout = 50 * time.Millisecond
+	h := s.Routes()
+
+	done := make(chan int, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		done <- rec.Code
+	}()
+	select {
+	case c := <-done:
+		if c != http.StatusOK {
+			t.Fatalf("/readyz with the database down: got %d, want 200", c)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("/readyz waits for the database")
 	}
 }

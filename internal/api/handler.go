@@ -82,16 +82,11 @@ func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
 	_, _ = io.WriteString(w, "ok")
 }
 
-func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
+// Not tied to the database: an outage would take every pod out of the Service at once,
+// and donors would get refused connections instead of a 503 they can retry.
+func (s *Server) readyz(w http.ResponseWriter, _ *http.Request) {
 	if s.shuttingDown.Load() {
 		writeError(w, http.StatusServiceUnavailable, "shutting down")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-	defer cancel()
-	if err := s.store.Ping(ctx); err != nil {
-		s.log.Warn("readiness check failed", "err", err)
-		writeError(w, http.StatusServiceUnavailable, "storage unavailable")
 		return
 	}
 	w.WriteHeader(http.StatusOK)
