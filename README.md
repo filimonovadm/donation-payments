@@ -126,12 +126,11 @@ through External Secrets, managed services outside the cluster, and CI that test
 
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/filimonovadm/donation-payments)
 
-1. Open the codespace and wait about 10 minutes while it brings up the cluster and the services next to it. It is ready when
-   the terminal says `✅ Ready. A test donation went through`.
-2. Grafana opens on the **business view**: who pressed "Donate" and how each payment ended.
-3. In the terminal run `python3 sandbox/checks/chaos.py -n 300`.
-4. Watch donations survive a lost provider, stopped workers and a database outage. The last line says whether all went well:
-   `✅ All 7 checks passed: 300 donations, none charged twice, none lost`.
+1. Open the codespace and wait about 10 minutes while it brings up the cluster and the services next to it.
+2. In the terminal run `python3 sandbox/checks/chaos.py -n 300`. It sends 300 donations while the provider loses half
+   of its answers, workers stop and the database goes down, then checks against the provider's records that no donor
+   was charged twice and no payment was lost.
+3. Open Grafana and watch the charts: who pressed "Donate" and how each payment ended.
 
 The default 2-core codespace is enough for this check; the load test and the zone drain need a bigger machine.
 A codespace uses the free monthly Codespaces quota of whoever opens it.
